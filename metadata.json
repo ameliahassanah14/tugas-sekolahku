@@ -1,0 +1,6 @@
+{
+  "name": "Tugas Sekolahku",
+  "description": "Sistem manajemen tugas akademik, jadwal pengerjaan, kalender, dan pengumpulan tugas berbasis digital untuk guru dan siswa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
