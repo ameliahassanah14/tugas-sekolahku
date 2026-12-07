@@ -1,5 +1,5 @@
 import { count } from 'drizzle-orm';
-import { db } from './index.ts';
+import { createPool, db } from './index.ts';
 import {
   schools,
   users,
@@ -29,11 +29,213 @@ function formatDateOffset(offsetDays: number): string {
   return `${y}-${m}-${day}`;
 }
 
+async function ensureSchemaTables(): Promise<void> {
+  const pool = createPool();
+  const regCheck = await pool.query<{
+    schools_tbl: string | null;
+    files_tbl: string | null;
+  }>(
+    `SELECT to_regclass('public.schools') AS schools_tbl, to_regclass('public.uploaded_files') AS files_tbl`
+  );
+  const row = regCheck.rows[0];
+  if (row?.schools_tbl && row?.files_tbl) {
+    return;
+  }
+
+  try {
+    await pool.query(`
+    CREATE TABLE IF NOT EXISTS schools (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      code TEXT NOT NULL UNIQUE,
+      address TEXT DEFAULT '',
+      created_at TIMESTAMP DEFAULT NOW() NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY,
+      uid TEXT NOT NULL UNIQUE,
+      email TEXT NOT NULL UNIQUE,
+      username TEXT NOT NULL UNIQUE,
+      password_hash TEXT,
+      full_name TEXT NOT NULL,
+      role TEXT NOT NULL,
+      school_id INTEGER REFERENCES schools(id),
+      student_number TEXT,
+      avatar_url TEXT,
+      dark_mode BOOLEAN DEFAULT FALSE NOT NULL,
+      notify_browser BOOLEAN DEFAULT TRUE NOT NULL,
+      notify_before_hours INTEGER DEFAULT 24 NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW() NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS classes (
+      id SERIAL PRIMARY KEY,
+      school_id INTEGER REFERENCES schools(id) NOT NULL,
+      name TEXT NOT NULL,
+      grade_level TEXT NOT NULL,
+      academic_year TEXT DEFAULT '2026/2027' NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW() NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS subjects (
+      id SERIAL PRIMARY KEY,
+      school_id INTEGER REFERENCES schools(id) NOT NULL,
+      name TEXT NOT NULL,
+      code TEXT NOT NULL,
+      color_token TEXT DEFAULT 'sky' NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS class_members (
+      id SERIAL PRIMARY KEY,
+      class_id INTEGER REFERENCES classes(id) ON DELETE CASCADE NOT NULL,
+      student_id INTEGER REFERENCES users(id) ON DELETE CASCADE NOT NULL,
+      joined_at TIMESTAMP DEFAULT NOW() NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS class_members_unique ON class_members (class_id, student_id);
+
+    CREATE TABLE IF NOT EXISTS teacher_subjects (
+      id SERIAL PRIMARY KEY,
+      teacher_id INTEGER REFERENCES users(id) ON DELETE CASCADE NOT NULL,
+      subject_id INTEGER REFERENCES subjects(id) ON DELETE CASCADE NOT NULL,
+      class_id INTEGER REFERENCES classes(id) ON DELETE CASCADE NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS teacher_subjects_unique ON teacher_subjects (teacher_id, subject_id, class_id);
+
+    CREATE TABLE IF NOT EXISTS assignments (
+      id SERIAL PRIMARY KEY,
+      teacher_id INTEGER REFERENCES users(id) ON DELETE CASCADE NOT NULL,
+      subject_id INTEGER REFERENCES subjects(id) NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT DEFAULT '' NOT NULL,
+      instructions TEXT DEFAULT '' NOT NULL,
+      given_date TEXT NOT NULL,
+      due_date TEXT NOT NULL,
+      due_time TEXT DEFAULT '23:59' NOT NULL,
+      attachment_url TEXT,
+      attachment_name TEXT,
+      allowed_formats JSONB DEFAULT '["pdf","image","gdrive","text"]'::jsonb NOT NULL,
+      extra_notes TEXT DEFAULT '' NOT NULL,
+      allow_resubmission BOOLEAN DEFAULT TRUE NOT NULL,
+      grading_enabled BOOLEAN DEFAULT TRUE NOT NULL,
+      status TEXT DEFAULT 'published' NOT NULL,
+      revision_note TEXT,
+      updated_at TIMESTAMP DEFAULT NOW() NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW() NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS assignment_recipients (
+      id SERIAL PRIMARY KEY,
+      assignment_id INTEGER REFERENCES assignments(id) ON DELETE CASCADE NOT NULL,
+      class_id INTEGER REFERENCES classes(id) ON DELETE CASCADE NOT NULL,
+      student_id INTEGER REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS submissions (
+      id SERIAL PRIMARY KEY,
+      assignment_id INTEGER REFERENCES assignments(id) ON DELETE CASCADE NOT NULL,
+      student_id INTEGER REFERENCES users(id) ON DELETE CASCADE NOT NULL,
+      work_status TEXT DEFAULT 'not_started' NOT NULL,
+      file_url TEXT,
+      file_name TEXT,
+      drive_link TEXT,
+      text_answer TEXT,
+      version INTEGER DEFAULT 0 NOT NULL,
+      history JSONB DEFAULT '[]'::jsonb NOT NULL,
+      submitted_at TIMESTAMP,
+      is_late BOOLEAN DEFAULT FALSE NOT NULL,
+      updated_at TIMESTAMP DEFAULT NOW() NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW() NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS submissions_assignment_student_unique ON submissions (assignment_id, student_id);
+
+    CREATE TABLE IF NOT EXISTS submission_feedback (
+      id SERIAL PRIMARY KEY,
+      submission_id INTEGER REFERENCES submissions(id) ON DELETE CASCADE NOT NULL UNIQUE,
+      teacher_id INTEGER REFERENCES users(id) NOT NULL,
+      score INTEGER,
+      comment TEXT DEFAULT '' NOT NULL,
+      status TEXT DEFAULT 'reviewed' NOT NULL,
+      updated_at TIMESTAMP DEFAULT NOW() NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW() NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS personal_tasks (
+      id SERIAL PRIMARY KEY,
+      student_id INTEGER REFERENCES users(id) ON DELETE CASCADE NOT NULL,
+      title TEXT NOT NULL,
+      subject_name TEXT DEFAULT '' NOT NULL,
+      description TEXT DEFAULT '' NOT NULL,
+      due_date TEXT NOT NULL,
+      due_time TEXT DEFAULT '23:59' NOT NULL,
+      priority TEXT DEFAULT 'medium' NOT NULL,
+      status TEXT DEFAULT 'todo' NOT NULL,
+      extra_notes TEXT DEFAULT '' NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW() NOT NULL,
+      updated_at TIMESTAMP DEFAULT NOW() NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS work_schedules (
+      id SERIAL PRIMARY KEY,
+      student_id INTEGER REFERENCES users(id) ON DELETE CASCADE NOT NULL,
+      assignment_id INTEGER REFERENCES assignments(id) ON DELETE CASCADE,
+      personal_task_id INTEGER REFERENCES personal_tasks(id) ON DELETE CASCADE,
+      scheduled_date TEXT NOT NULL,
+      scheduled_time TEXT NOT NULL,
+      reminder_type TEXT DEFAULT 'at_start' NOT NULL,
+      status TEXT DEFAULT 'scheduled' NOT NULL,
+      notified BOOLEAN DEFAULT FALSE NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW() NOT NULL,
+      updated_at TIMESTAMP DEFAULT NOW() NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS notes (
+      id SERIAL PRIMARY KEY,
+      student_id INTEGER REFERENCES users(id) ON DELETE CASCADE NOT NULL,
+      title TEXT NOT NULL,
+      category TEXT DEFAULT 'pelajaran' NOT NULL,
+      content TEXT DEFAULT '' NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW() NOT NULL,
+      updated_at TIMESTAMP DEFAULT NOW() NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS notifications (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE NOT NULL,
+      type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      link_path TEXT,
+      is_read BOOLEAN DEFAULT FALSE NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW() NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS uploaded_files (
+      id SERIAL PRIMARY KEY,
+      filename TEXT NOT NULL UNIQUE,
+      original_name TEXT NOT NULL,
+      mime_type TEXT DEFAULT 'application/octet-stream' NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      data_base64 TEXT NOT NULL,
+      uploaded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMP DEFAULT NOW() NOT NULL
+    );
+  `);
+  } catch (err) {
+    if (row?.schools_tbl) {
+      console.warn('Skipping schema auto-DDL (core tables exist):', (err as Error).message);
+      return;
+    }
+    throw err;
+  }
+}
+
 export async function ensureSeeded(): Promise<void> {
   if (seedPromise) return seedPromise;
 
   seedPromise = (async () => {
     try {
+      await ensureSchemaTables();
       const existing = await db.select({ total: count() }).from(schools);
       if ((existing[0]?.total ?? 0) > 0) {
         return;

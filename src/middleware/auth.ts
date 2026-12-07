@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { users } from '../db/schema.ts';
+import { ensureSeeded } from '../db/seed.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { verifySessionToken } from '../lib/auth-crypto.ts';
 
@@ -40,6 +41,7 @@ export const requireAuth = async (
   }
 
   try {
+    await ensureSeeded();
     if (token.startsWith('ts.')) {
       const payload = verifySessionToken(token);
       if (!payload) {

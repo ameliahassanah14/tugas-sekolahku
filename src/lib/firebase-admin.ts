@@ -13,7 +13,11 @@ function getFirebaseProjectId(): string | undefined {
   } catch (err) {
     console.warn('Could not read firebase-applet-config.json:', err);
   }
-  return process.env.GOOGLE_CLOUD_PROJECT || process.env.GCLOUD_PROJECT;
+  return (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.GOOGLE_CLOUD_PROJECT ||
+    process.env.GCLOUD_PROJECT
+  );
 }
 
 if (!getApps().length) {

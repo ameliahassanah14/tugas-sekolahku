@@ -248,6 +248,17 @@ export const notifications = pgTable('notifications', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const uploadedFiles = pgTable('uploaded_files', {
+  id: serial('id').primaryKey(),
+  filename: text('filename').notNull().unique(),
+  originalName: text('original_name').notNull(),
+  mimeType: text('mime_type').default('application/octet-stream').notNull(),
+  sizeBytes: integer('size_bytes').notNull(),
+  dataBase64: text('data_base64').notNull(),
+  uploadedBy: integer('uploaded_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 // Drizzle Relations
 export const schoolsRelations = relations(schools, ({ many }) => ({
   users: many(users),
