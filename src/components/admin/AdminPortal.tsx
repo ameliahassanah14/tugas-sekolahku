@@ -81,18 +81,16 @@ export const AdminPortal: React.FC = () => {
   const [schoolAddress, setSchoolAddress] = useState('');
   const [savingSchool, setSavingSchool] = useState(false);
 
-  // Users filter & modal state
+  // Students filter & modal state (separated by class, no Semua/Guru)
   const [userSearch, setUserSearch] = useState('');
-  const [userRoleFilter, setUserRoleFilter] = useState<'all' | 'teacher' | 'student'>('all');
+  const [selectedClassId, setSelectedClassId] = useState<number | null>(null);
   const [userModalOpen, setUserModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<AdminUserRow | null>(null);
   const [uFullName, setUFullName] = useState('');
   const [uUsername, setUUsername] = useState('');
   const [uPassword, setUPassword] = useState('');
-  const [uRole, setURole] = useState<'teacher' | 'student'>('student');
   const [uStudentNumber, setUStudentNumber] = useState('');
   const [uClassId, setUClassId] = useState<number | ''>('');
-  const [uSubjectId, setUSubjectId] = useState<number | ''>('');
   const [savingUser, setSavingUser] = useState(false);
 
   // Classes & Subjects modals/forms
@@ -137,6 +135,11 @@ export const AdminPortal: React.FC = () => {
     try {
       const res = await apiRequest<AdminOverviewData>('/api/admin/overview');
       setData(res);
+      if (res.classes.length > 0) {
+        setSelectedClassId((prev) =>
+          prev && res.classes.some((c) => c.id === prev) ? prev : res.classes[0].id
+        );
+      }
       if (res.school) {
         setSchoolName(res.school.name || '');
         setSchoolCode(res.school.code || '');
@@ -180,10 +183,8 @@ export const AdminPortal: React.FC = () => {
     setUFullName('');
     setUUsername('');
     setUPassword('12345');
-    setURole('student');
     setUStudentNumber('');
-    setUClassId(data?.classes[0]?.id ?? '');
-    setUSubjectId(data?.subjects[0]?.id ?? '');
+    setUClassId(selectedClassId ?? data?.classes[0]?.id ?? '');
     setUserModalOpen(true);
   };
 
@@ -192,15 +193,8 @@ export const AdminPortal: React.FC = () => {
     setUFullName(u.fullName);
     setUUsername(u.username);
     setUPassword('');
-    setURole(u.role === 'student' ? 'student' : 'teacher');
     setUStudentNumber(u.studentNumber || '');
-    const initialClassId =
-      u.role === 'student'
-        ? u.classes[0]?.id ?? ''
-        : u.teachingSubjects[0]?.classId ?? data?.classes[0]?.id ?? '';
-    const initialSubjectId = u.teachingSubjects[0]?.subjectId ?? data?.subjects[0]?.id ?? '';
-    setUClassId(initialClassId);
-    setUSubjectId(initialSubjectId);
+    setUClassId(u.classes[0]?.id ?? selectedClassId ?? data?.classes[0]?.id ?? '');
     setUserModalOpen(true);
   };
 
@@ -212,28 +206,27 @@ export const AdminPortal: React.FC = () => {
         fullName: uFullName,
         username: uUsername,
         password: uPassword || undefined,
-        role: uRole,
-        studentNumber: uRole === 'student' ? uStudentNumber : undefined,
+        role: 'student',
+        studentNumber: uStudentNumber,
         classId: uClassId ? Number(uClassId) : undefined,
-        subjectId: uRole === 'teacher' && uSubjectId ? Number(uSubjectId) : undefined,
       };
       if (editingUser) {
         await apiRequest(`/api/admin/users/${editingUser.id}`, {
           method: 'PATCH',
           body: JSON.stringify(payload),
         });
-        showNotice('ok', `Akun ${uFullName} berhasil diperbarui.`);
+        showNotice('ok', `Data siswa ${uFullName} berhasil diperbarui.`);
       } else {
         await apiRequest('/api/admin/users', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
-        showNotice('ok', `Akun baru ${uFullName} berhasil ditambahkan.`);
+        showNotice('ok', `Siswa baru ${uFullName} berhasil ditambahkan.`);
       }
       setUserModalOpen(false);
       await loadOverview();
     } catch (err: any) {
-      showNotice('err', err.message || 'Gagal menyimpan data pengguna.');
+      showNotice('err', err.message || 'Gagal menyimpan data siswa.');
     } finally {
       setSavingUser(false);
     }
@@ -399,9 +392,20 @@ export const AdminPortal: React.FC = () => {
     );
   }
 
-  const filteredUsers = data.users.filter((u) => {
-    const normalizedRole = u.role === 'student' ? 'student' : 'teacher';
-    if (userRoleFilter !== 'all' && normalizedRole !== userRoleFilter) return false;
+  const allStudents = data.users.filter((u) => u.role === 'student');
+  const activeClassId =
+    selectedClassId && data.classes.some((c) => c.id === selectedClassId)
+      ? selectedClassId
+      : data.classes[0]?.id ?? null;
+  const activeClass = data.classes.find((c) => c.id === activeClassId) ?? null;
+
+  const studentCountForClass = (classId: number) =>
+    allStudents.filter((u) => u.classes.some((c) => c.id === classId)).length;
+
+  const filteredStudents = allStudents.filter((u) => {
+    if (activeClassId !== null && !u.classes.some((c) => c.id === activeClassId)) {
+      return false;
+    }
     if (!userSearch.trim()) return true;
     const q = userSearch.trim().toLowerCase();
     return (
@@ -420,6 +424,9 @@ export const AdminPortal: React.FC = () => {
       a.subjectName.toLowerCase().includes(q)
     );
   });
+
+  const xiIpa1 = data.classes.find((c) => c.name === 'XI IPA 1');
+  const xiIpa2 = data.classes.find((c) => c.name === 'XI IPA 2');
 
   return (
     <div className="space-y-6">
@@ -449,11 +456,21 @@ export const AdminPortal: React.FC = () => {
       {/* KPI Summary Bar */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
         {[
-          { label: 'Total Guru', val: data.stats.teachers, icon: Users, color: 'text-sky-600' },
-          { label: 'Total Siswa', val: data.stats.students, icon: GraduationCap, color: 'text-indigo-600' },
-          { label: 'Jumlah Kelas', val: data.stats.classes, icon: Building2, color: 'text-emerald-600' },
-          { label: 'Mata Pelajaran', val: data.stats.subjects, icon: BookOpenCheck, color: 'text-amber-600' },
-          { label: 'Semua Tugas', val: data.stats.assignments, icon: ClipboardList, color: 'text-sky-700' },
+          {
+            label: 'Siswa XI IPA 1',
+            val: xiIpa1 ? studentCountForClass(xiIpa1.id) : 0,
+            icon: GraduationCap,
+            color: 'text-sky-600',
+          },
+          {
+            label: 'Siswa XI IPA 2',
+            val: xiIpa2 ? studentCountForClass(xiIpa2.id) : 0,
+            icon: GraduationCap,
+            color: 'text-indigo-600',
+          },
+          { label: 'Total Siswa', val: allStudents.length, icon: Users, color: 'text-cyan-600' },
+          { label: 'Jumlah Kelas', val: data.classes.length, icon: Building2, color: 'text-emerald-600' },
+          { label: 'Mata Pelajaran', val: data.subjects.length, icon: BookOpenCheck, color: 'text-amber-600' },
           { label: 'Pengumpulan', val: data.stats.submissions, icon: ClipboardCheck, color: 'text-emerald-700' },
         ].map((item) => {
           const Icon = item.icon;
@@ -480,9 +497,9 @@ export const AdminPortal: React.FC = () => {
       <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-800 rounded-2xl w-fit">
         {(
           [
-            { id: 'users', label: 'Guru & Siswa' },
+            { id: 'users', label: 'Data Siswa' },
             { id: 'academics', label: 'Kelas & Mapel' },
-            { id: 'assignments', label: 'Semua Tugas' },
+            { id: 'assignments', label: 'Daftar Tugas' },
             { id: 'school', label: 'Identitas Sekolah' },
           ] as const
         ).map((tab) => (
@@ -501,7 +518,7 @@ export const AdminPortal: React.FC = () => {
         ))}
       </div>
 
-      {/* SECTION 1: GURU & SISWA */}
+      {/* SECTION 1: DATA SISWA PER KELAS (TANPA SEMUA & TANPA GURU) */}
       {section === 'users' && (
         <div className="space-y-4">
           <div className="bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -512,30 +529,24 @@ export const AdminPortal: React.FC = () => {
                   type="text"
                   value={userSearch}
                   onChange={(e) => setUserSearch(e.target.value)}
-                  placeholder="Cari nama, username, atau NIS..."
+                  placeholder="Cari nama siswa, username, atau NIS..."
                   className="w-full pl-9 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
               </div>
 
-              <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 self-start">
-                {(
-                  [
-                    { id: 'all', label: 'Semua' },
-                    { id: 'teacher', label: 'Guru' },
-                    { id: 'student', label: 'Siswa' },
-                  ] as const
-                ).map((tab) => (
+              <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 self-start">
+                {data.classes.map((cls) => (
                   <button
-                    key={tab.id}
+                    key={cls.id}
                     type="button"
-                    onClick={() => setUserRoleFilter(tab.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                      userRoleFilter === tab.id
+                    onClick={() => setSelectedClassId(cls.id)}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      activeClassId === cls.id
                         ? 'bg-white dark:bg-slate-700 text-sky-700 dark:text-white shadow-sm'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
                     }`}
                   >
-                    {tab.label}
+                    {cls.name} ({studentCountForClass(cls.id)})
                   </button>
                 ))}
               </div>
@@ -547,31 +558,45 @@ export const AdminPortal: React.FC = () => {
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap shrink-0"
             >
               <UserPlus className="h-4 w-4" />
-              <span>Tambah Pengguna</span>
+              <span>Tambah Siswa</span>
             </button>
           </div>
 
           <div className="bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-800 rounded-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  Daftar Siswa Kelas {activeClass?.name || '-'}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Menampilkan khusus siswa kelas {activeClass?.name || '-'} secara terpisah.
+                </p>
+              </div>
+              <span className="text-xs font-semibold font-mono-num text-sky-700 dark:text-sky-300">
+                {filteredStudents.length} siswa
+              </span>
+            </div>
+
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     <th className="py-3.5 px-4">Nama Lengkap</th>
                     <th className="py-3.5 px-4">Username</th>
-                    <th className="py-3.5 px-4">Peran</th>
-                    <th className="py-3.5 px-4">Kelas / Mapel / NIS</th>
+                    <th className="py-3.5 px-4">Kelas</th>
+                    <th className="py-3.5 px-4">NIS</th>
                     <th className="py-3.5 px-4 text-right">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-                  {filteredUsers.length === 0 ? (
+                  {filteredStudents.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="py-8 text-center text-xs text-slate-500">
-                        Tidak ada pengguna yang cocok dengan filter.
+                        Belum ada siswa di kelas {activeClass?.name || '-'} yang cocok dengan pencarian.
                       </td>
                     </tr>
                   ) : (
-                    filteredUsers.map((u) => (
+                    filteredStudents.map((u) => (
                       <tr
                         key={u.id}
                         className="hover:bg-sky-50/40 dark:hover:bg-slate-800/40 transition-colors"
@@ -582,32 +607,11 @@ export const AdminPortal: React.FC = () => {
                         <td className="py-3 px-4 text-xs text-slate-500 dark:text-slate-400 font-mono-num">
                           @{u.username}
                         </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`text-xs font-semibold ${
-                              u.role === 'student'
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-sky-600 dark:text-sky-400'
-                            }`}
-                          >
-                            {u.role === 'student' ? 'Siswa' : 'Guru'}
-                          </span>
+                        <td className="py-3 px-4 text-xs font-semibold text-sky-700 dark:text-sky-300">
+                          {activeClass?.name || u.classes.map((c) => c.name).join(', ') || '-'}
                         </td>
-                        <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300">
-                          {u.role === 'student' ? (
-                            <span>
-                              {u.classes.map((c) => c.name).join(', ') || 'Belum ada kelas'} · NIS{' '}
-                              <span className="font-mono-num">{u.studentNumber || '-'}</span>
-                            </span>
-                          ) : (
-                            <span>
-                              {u.teachingSubjects.length > 0
-                                ? u.teachingSubjects
-                                    .map((t) => `${t.subjectName} (${t.className})`)
-                                    .join(', ')
-                                : 'Semua mata pelajaran sekolah'}
-                            </span>
-                          )}
+                        <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 font-mono-num">
+                          {u.studentNumber || '-'}
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
@@ -768,7 +772,7 @@ export const AdminPortal: React.FC = () => {
           <div className="bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                Semua Tugas Sekolah ({data.assignments.length})
+                Daftar Tugas Sekolah ({data.assignments.length})
               </h3>
               <p className="text-xs text-slate-500">
                 Ubah judul, tenggat waktu, status terbit, atau hapus tugas.
@@ -946,7 +950,7 @@ export const AdminPortal: React.FC = () => {
         </form>
       )}
 
-      {/* MODAL: ADD/EDIT USER */}
+      {/* MODAL: ADD/EDIT STUDENT */}
       {userModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
           <form
@@ -955,7 +959,7 @@ export const AdminPortal: React.FC = () => {
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                {editingUser ? 'Edit Pengguna' : 'Tambah Pengguna Baru'}
+                {editingUser ? 'Edit Data Siswa' : 'Tambah Siswa Baru'}
               </h3>
               <button
                 type="button"
@@ -995,16 +999,15 @@ export const AdminPortal: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Peran *
+                    NIS
                   </label>
-                  <select
-                    value={uRole}
-                    onChange={(e) => setURole(e.target.value as 'teacher' | 'student')}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                  >
-                    <option value="student">Siswa</option>
-                    <option value="teacher">Guru</option>
-                  </select>
+                  <input
+                    type="text"
+                    value={uStudentNumber}
+                    onChange={(e) => setUStudentNumber(e.target.value)}
+                    placeholder="20261108"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono-num"
+                  />
                 </div>
               </div>
 
@@ -1023,78 +1026,24 @@ export const AdminPortal: React.FC = () => {
                 />
               </div>
 
-              {uRole === 'student' && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Kelas
-                    </label>
-                    <select
-                      value={uClassId}
-                      onChange={(e) => setUClassId(e.target.value ? Number(e.target.value) : '')}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                    >
-                      <option value="">-- Pilih Kelas --</option>
-                      {data.classes.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      NIS
-                    </label>
-                    <input
-                      type="text"
-                      value={uStudentNumber}
-                      onChange={(e) => setUStudentNumber(e.target.value)}
-                      placeholder="20261108"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono-num"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {uRole === 'teacher' && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Mata Pelajaran
-                    </label>
-                    <select
-                      value={uSubjectId}
-                      onChange={(e) => setUSubjectId(e.target.value ? Number(e.target.value) : '')}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                    >
-                      <option value="">-- Pilih Mapel --</option>
-                      {data.subjects.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Kelas Binaan
-                    </label>
-                    <select
-                      value={uClassId}
-                      onChange={(e) => setUClassId(e.target.value ? Number(e.target.value) : '')}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                    >
-                      <option value="">-- Pilih Kelas --</option>
-                      {data.classes.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              )}
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Kelas *
+                </label>
+                <select
+                  required
+                  value={uClassId}
+                  onChange={(e) => setUClassId(e.target.value ? Number(e.target.value) : '')}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                >
+                  <option value="">-- Pilih Kelas --</option>
+                  {data.classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div className="flex justify-end gap-2 pt-2">

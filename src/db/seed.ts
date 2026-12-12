@@ -1,4 +1,4 @@
-import { count } from 'drizzle-orm';
+import { and, count, eq, inArray } from 'drizzle-orm';
 import { createPool, db } from './index.ts';
 import {
   schools,
@@ -238,6 +238,7 @@ export async function ensureSeeded(): Promise<void> {
       await ensureSchemaTables();
       const existing = await db.select({ total: count() }).from(schools);
       if ((existing[0]?.total ?? 0) > 0) {
+        await ensureAmeliaDemoData();
         return;
       }
 
@@ -405,8 +406,6 @@ export async function ensureSeeded(): Promise<void> {
 
       // 6. Teacher Subjects
       await db.insert(teacherSubjects).values([
-        { teacherId: guruAmelia.id, subjectId: subjMat.id, classId: kelas1.id },
-        { teacherId: guruAmelia.id, subjectId: subjMat.id, classId: kelas2.id },
         { teacherId: guruSiti.id, subjectId: subjMat.id, classId: kelas1.id },
         { teacherId: guruSiti.id, subjectId: subjMat.id, classId: kelas2.id },
         { teacherId: guruSiti.id, subjectId: subjInggris.id, classId: kelas1.id },
@@ -849,6 +848,8 @@ export async function ensureSeeded(): Promise<void> {
           isRead: false,
         },
       ]);
+
+      await ensureAmeliaDemoData();
     } catch (error) {
       console.error('Database seeding failed:', error);
       seedPromise = null;
@@ -858,3 +859,762 @@ export async function ensureSeeded(): Promise<void> {
 
   return seedPromise;
 }
+
+async function ensureStudentInClass(params: {
+  schoolId: number;
+  classId: number;
+  uid: string;
+  email: string;
+  username: string;
+  fullName: string;
+  studentNumber: string;
+  passwordHash: string;
+}) {
+  const existing = await db
+    .select()
+    .from(users)
+    .where(eq(users.username, params.username))
+    .limit(1);
+
+  let student = existing[0];
+  if (!student) {
+    const [created] = await db
+      .insert(users)
+      .values({
+        uid: params.uid,
+        email: params.email,
+        username: params.username,
+        passwordHash: params.passwordHash,
+        fullName: params.fullName,
+        role: 'student',
+        schoolId: params.schoolId,
+        studentNumber: params.studentNumber,
+      })
+      .returning();
+    student = created;
+  }
+
+  await db
+    .insert(classMembers)
+    .values({ classId: params.classId, studentId: student.id })
+    .onConflictDoNothing();
+
+  return student;
+}
+
+const OLD_AMELIA_DEMO_TITLES = [
+  'Evaluasi Persamaan & Pertidaksamaan Kuadrat',
+  'Analisis & Penyusunan Teks Prosedur Kompleks',
+  'Perhitungan Energi Kinetik, Potensial & Mekanik',
+  'Identifikasi Organel Sel Tumbuhan & Hewan',
+  'Descriptive Text: My Ideal Learning Environment',
+];
+
+const REMOVED_TEMP_CLASS_NAMES = ['X IPA 1', 'XII IPA 2', 'XII PAP 1', 'XII PAP 2'];
+
+const REMOVED_TEMP_STUDENT_USERNAMES = [
+  'hana_siswa',
+  'ilham_siswa',
+  'nabila_siswa',
+  'rizky_siswa',
+  'bagus_xii2_siswa',
+  'clarissa_siswa',
+  'tiara_siswa',
+  'arya_siswa',
+  'bella_siswa',
+  'danu_siswa',
+  'gilang_siswa',
+  'keyla_siswa',
+  'elena_siswa',
+  'farhan_siswa',
+  'gita_siswa',
+  'luthfi_siswa',
+  'maya_siswa',
+  'hendra_siswa',
+  'intan_siswa',
+];
+
+export async function ensureAmeliaDemoData(): Promise<void> {
+  const schoolRows = await db.select().from(schools).limit(1);
+  const school = schoolRows[0];
+  if (!school) return;
+
+  const demoPass = hashPassword('12345');
+
+  // Ensure Amelia Hasanah teacher account exists
+  const ameliaRows = await db
+    .select()
+    .from(users)
+    .where(eq(users.username, 'amelia_guru'))
+    .limit(1);
+
+  let amelia = ameliaRows[0];
+  if (!amelia) {
+    const [created] = await db
+      .insert(users)
+      .values({
+        uid: 'admin-amelia',
+        email: 'ameliahassanah14@gmail.com',
+        username: 'amelia_guru',
+        passwordHash: demoPass,
+        fullName: 'Amelia Hasanah',
+        role: 'teacher',
+        schoolId: school.id,
+      })
+      .returning();
+    amelia = created;
+  }
+
+  // Ensure classes taught by Amelia exist: XI IPA 1 & XI IPA 2
+  const ensureClass = async (name: string, gradeLevel: string) => {
+    const found = await db
+      .select()
+      .from(classes)
+      .where(and(eq(classes.schoolId, school.id), eq(classes.name, name)))
+      .limit(1);
+    if (found[0]) return found[0];
+    const [created] = await db
+      .insert(classes)
+      .values({ schoolId: school.id, name, gradeLevel, academicYear: '2026/2027' })
+      .returning();
+    return created;
+  };
+
+  const kelasXI1 = await ensureClass('XI IPA 1', 'XI');
+  const kelasXI2 = await ensureClass('XI IPA 2', 'XI');
+
+  // Remove temporary mistaken demo classes (e.g. XII PAP 1/2, XII IPA 2, X IPA 1) & temp students
+  const removedClassRows = await db
+    .select({ id: classes.id })
+    .from(classes)
+    .where(
+      and(eq(classes.schoolId, school.id), inArray(classes.name, REMOVED_TEMP_CLASS_NAMES))
+    );
+
+  const hadWrongClasses = removedClassRows.length > 0;
+  if (hadWrongClasses) {
+    await db
+      .delete(classes)
+      .where(
+        and(eq(classes.schoolId, school.id), inArray(classes.name, REMOVED_TEMP_CLASS_NAMES))
+      );
+  }
+
+  await db.delete(users).where(inArray(users.username, REMOVED_TEMP_STUDENT_USERNAMES));
+
+  // Ensure subjects taught by Amelia exist: Bahasa Inggris & Fisika
+  const ensureSubject = async (name: string, code: string, colorToken: string) => {
+    const found = await db
+      .select()
+      .from(subjects)
+      .where(and(eq(subjects.schoolId, school.id), eq(subjects.name, name)))
+      .limit(1);
+    if (found[0]) return found[0];
+    const [created] = await db
+      .insert(subjects)
+      .values({ schoolId: school.id, name, code, colorToken })
+      .returning();
+    return created;
+  };
+
+  const subjInggris = await ensureSubject('Bahasa Inggris', 'BING', 'amber');
+  const subjFisika = await ensureSubject('Fisika', 'FIS', 'cyan');
+
+  // Sync Amelia's teachingSubjects strictly to 4 pairs:
+  // Bahasa Inggris (XI IPA 1, XI IPA 2) and Fisika (XI IPA 1, XI IPA 2)
+  const expectedPairs = [
+    { subjectId: subjInggris.id, classId: kelasXI1.id },
+    { subjectId: subjInggris.id, classId: kelasXI2.id },
+    { subjectId: subjFisika.id, classId: kelasXI1.id },
+    { subjectId: subjFisika.id, classId: kelasXI2.id },
+  ];
+
+  const currentPairs = await db
+    .select({ subjectId: teacherSubjects.subjectId, classId: teacherSubjects.classId })
+    .from(teacherSubjects)
+    .where(eq(teacherSubjects.teacherId, amelia.id));
+
+  const pairsMatch =
+    currentPairs.length === expectedPairs.length &&
+    expectedPairs.every((exp) =>
+      currentPairs.some((cur) => cur.subjectId === exp.subjectId && cur.classId === exp.classId)
+    );
+
+  if (!pairsMatch) {
+    await db.delete(teacherSubjects).where(eq(teacherSubjects.teacherId, amelia.id));
+    await db
+      .insert(teacherSubjects)
+      .values(
+        expectedPairs.map((p) => ({
+          teacherId: amelia.id,
+          subjectId: p.subjectId,
+          classId: p.classId,
+        }))
+      )
+      .onConflictDoNothing();
+  }
+
+  // Upgrade older Amelia demo assignments (either 5-subject set or mistaken XII/PAP set)
+  const oldDemoRows = await db
+    .select({ id: assignments.id })
+    .from(assignments)
+    .where(
+      and(
+        eq(assignments.teacherId, amelia.id),
+        inArray(assignments.title, OLD_AMELIA_DEMO_TITLES)
+      )
+    );
+
+  if (oldDemoRows.length > 0 || hadWrongClasses) {
+    const ameliaAssignments = await db
+      .select({ id: assignments.id })
+      .from(assignments)
+      .where(eq(assignments.teacherId, amelia.id));
+    const ameliaAssignmentIds = ameliaAssignments.map((a) => a.id);
+
+    if (ameliaAssignmentIds.length > 0) {
+      if (hadWrongClasses) {
+        // Delete assignments that lost recipients or belong to previous demo batch
+        await db
+          .delete(assignments)
+          .where(
+            and(
+              eq(assignments.teacherId, amelia.id),
+              inArray(assignments.title, [
+                ...OLD_AMELIA_DEMO_TITLES,
+                'Analytical Exposition: Digital Literacy for Students',
+                'Academic Summary & Review: Future Career Readiness',
+                'Laporan Praktikum Listrik Dinamis & Hukum Ohm',
+                'Analisis Induksi Elektromagnetik & Transformator',
+              ])
+            )
+          );
+      } else {
+        await db
+          .delete(assignments)
+          .where(
+            and(
+              eq(assignments.teacherId, amelia.id),
+              inArray(assignments.title, OLD_AMELIA_DEMO_TITLES)
+            )
+          );
+      }
+    }
+
+    await db
+      .delete(notifications)
+      .where(
+        and(
+          eq(notifications.userId, amelia.id),
+          inArray(notifications.title, [
+            'Pengumpulan Tugas Matematika Wajib',
+            'Pengumpulan Baru Bahasa Indonesia',
+            'Pengumpulan Baru Fisika',
+            'Pengumpulan Bahasa Inggris (XI IPA 1 & XII IPA 2)',
+            'Pengumpulan Fisika (XII PAP 1 & XII PAP 2)',
+          ])
+        )
+      );
+  }
+
+  // Ensure 6 students in XI IPA 1
+  const rafi = await ensureStudentInClass({
+    schoolId: school.id,
+    classId: kelasXI1.id,
+    uid: 'demo-student-rafi',
+    email: 'rafi.siswa@sekolahku.id',
+    username: 'rafi_siswa',
+    fullName: 'Rafi Pratama',
+    studentNumber: '20261101',
+    passwordHash: demoPass,
+  });
+  const nadia = await ensureStudentInClass({
+    schoolId: school.id,
+    classId: kelasXI1.id,
+    uid: 'demo-student-nadia',
+    email: 'nadia.siswa@sekolahku.id',
+    username: 'nadia_siswa',
+    fullName: 'Nadia Putri Kusuma',
+    studentNumber: '20261102',
+    passwordHash: demoPass,
+  });
+  const dimas = await ensureStudentInClass({
+    schoolId: school.id,
+    classId: kelasXI1.id,
+    uid: 'demo-student-dimas',
+    email: 'dimas.siswa@sekolahku.id',
+    username: 'dimas_siswa',
+    fullName: 'Dimas Wijaya',
+    studentNumber: '20261103',
+    passwordHash: demoPass,
+  });
+  const aulia = await ensureStudentInClass({
+    schoolId: school.id,
+    classId: kelasXI1.id,
+    uid: 'demo-student-aulia',
+    email: 'aulia.siswa@sekolahku.id',
+    username: 'aulia_siswa',
+    fullName: 'Aulia Zahra',
+    studentNumber: '20261104',
+    passwordHash: demoPass,
+  });
+  const fajar = await ensureStudentInClass({
+    schoolId: school.id,
+    classId: kelasXI1.id,
+    uid: 'demo-student-fajar',
+    email: 'fajar.siswa@sekolahku.id',
+    username: 'fajar_siswa',
+    fullName: 'Fajar Nugroho',
+    studentNumber: '20261105',
+    passwordHash: demoPass,
+  });
+  const salsa = await ensureStudentInClass({
+    schoolId: school.id,
+    classId: kelasXI1.id,
+    uid: 'demo-student-salsa',
+    email: 'salsa.siswa@sekolahku.id',
+    username: 'salsa_siswa',
+    fullName: 'Salsa Maharani',
+    studentNumber: '20261106',
+    passwordHash: demoPass,
+  });
+
+  // Ensure 6 students in XI IPA 2
+  const bagas = await ensureStudentInClass({
+    schoolId: school.id,
+    classId: kelasXI2.id,
+    uid: 'demo-student-bagas',
+    email: 'bagas.siswa@sekolahku.id',
+    username: 'bagas_siswa',
+    fullName: 'Bagas Pratama',
+    studentNumber: '20261201',
+    passwordHash: demoPass,
+  });
+  const citra = await ensureStudentInClass({
+    schoolId: school.id,
+    classId: kelasXI2.id,
+    uid: 'demo-student-citra',
+    email: 'citra.siswa@sekolahku.id',
+    username: 'citra_siswa',
+    fullName: 'Citra Lestari',
+    studentNumber: '20261202',
+    passwordHash: demoPass,
+  });
+  const dinda = await ensureStudentInClass({
+    schoolId: school.id,
+    classId: kelasXI2.id,
+    uid: 'demo-student-dinda',
+    email: 'dinda.siswa@sekolahku.id',
+    username: 'dinda_siswa',
+    fullName: 'Dinda Permata',
+    studentNumber: '20261203',
+    passwordHash: demoPass,
+  });
+  const reza = await ensureStudentInClass({
+    schoolId: school.id,
+    classId: kelasXI2.id,
+    uid: 'demo-student-reza',
+    email: 'reza.siswa@sekolahku.id',
+    username: 'reza_siswa',
+    fullName: 'Reza Mahendra',
+    studentNumber: '20261204',
+    passwordHash: demoPass,
+  });
+  const kevin = await ensureStudentInClass({
+    schoolId: school.id,
+    classId: kelasXI2.id,
+    uid: 'demo-student-kevin',
+    email: 'kevin.siswa@sekolahku.id',
+    username: 'kevin_siswa',
+    fullName: 'Kevin Saputra',
+    studentNumber: '20261205',
+    passwordHash: demoPass,
+  });
+  const putri = await ensureStudentInClass({
+    schoolId: school.id,
+    classId: kelasXI2.id,
+    uid: 'demo-student-putri',
+    email: 'putri.siswa@sekolahku.id',
+    username: 'putri_siswa',
+    fullName: 'Putri Anggraini',
+    studentNumber: '20261206',
+    passwordHash: demoPass,
+  });
+
+  // Skip inserting assignments if Amelia already has assignments
+  const existingAmeliaCount = await db
+    .select({ total: count() })
+    .from(assignments)
+    .where(eq(assignments.teacherId, amelia.id));
+  if ((existingAmeliaCount[0]?.total ?? 0) > 0) {
+    return;
+  }
+
+  // Create 4 published assignments separated strictly per subject & class:
+  // 1. Bahasa Inggris - XI IPA 1
+  // 2. Bahasa Inggris - XI IPA 2
+  // 3. Fisika - XI IPA 1
+  // 4. Fisika - XI IPA 2
+  const [aIngXI1, aIngXI2, aFisXI1, aFisXI2] = await db
+    .insert(assignments)
+    .values([
+      {
+        teacherId: amelia.id,
+        subjectId: subjInggris.id,
+        title: 'Analytical Exposition: Digital Literacy for Students',
+        description: 'Write a 250-word analytical exposition essay about healthy digital study habits.',
+        instructions:
+          '1. Include thesis statement, two supporting arguments with examples, and reiteration.\n2. Submit via PDF, Google Drive link, or direct text answer.',
+        givenDate: formatDateOffset(-5),
+        dueDate: formatDateOffset(-1),
+        dueTime: '21:00',
+        allowedFormats: ['pdf', 'text', 'gdrive'],
+        extraNotes: 'Use academic connectors such as furthermore and consequently.',
+        allowResubmission: true,
+        gradingEnabled: true,
+        status: 'published',
+      },
+      {
+        teacherId: amelia.id,
+        subjectId: subjInggris.id,
+        title: 'Descriptive & Review Text: Learning Environment',
+        description: 'Write a 200-word descriptive review about an effective science classroom or library.',
+        instructions:
+          '1. Include identification, sensory description, and closing reflection.\n2. Submit via PDF, DOCX, Google Drive, or text answer.',
+        givenDate: formatDateOffset(-3),
+        dueDate: formatDateOffset(2),
+        dueTime: '23:59',
+        allowedFormats: ['pdf', 'docx', 'text', 'gdrive'],
+        extraNotes: 'Pay attention to simple present tense and descriptive adjectives.',
+        allowResubmission: true,
+        gradingEnabled: true,
+        status: 'published',
+      },
+      {
+        teacherId: amelia.id,
+        subjectId: subjFisika.id,
+        title: 'Laporan Praktikum Elastisitas & Hukum Hooke',
+        description: 'Susun laporan percobaan hubungan gaya tarik pegas dengan pertambahan panjang.',
+        instructions:
+          '1. Lengkapi tabel pengukuran gaya (F) dan pertambahan panjang (Δx) beserta grafiknya.\n2. Hitung konstanta pegas rata-rata dan analisis galat percobaan.',
+        givenDate: formatDateOffset(-4),
+        dueDate: formatDateOffset(1),
+        dueTime: '20:00',
+        allowedFormats: ['pdf', 'image', 'gdrive'],
+        extraNotes: 'Gunakan satuan SI (Newton dan meter) pada setiap tabel dan grafik.',
+        allowResubmission: true,
+        gradingEnabled: true,
+        status: 'published',
+      },
+      {
+        teacherId: amelia.id,
+        subjectId: subjFisika.id,
+        title: 'Analisis Energi Kinetik, Potensial & Mekanik',
+        description: 'Kerjakan 6 soal aplikasi hukum kekekalan energi mekanik pada gerak vertikal dan bidang miring.',
+        instructions:
+          '1. Tuliskan diketahui, ditanya, dan langkah penyelesaian secara sistematis.\n2. Unggah jawaban dalam format PDF atau foto yang terbaca jelas.',
+        givenDate: formatDateOffset(-1),
+        dueDate: formatDateOffset(4),
+        dueTime: '23:59',
+        allowedFormats: ['pdf', 'image', 'gdrive'],
+        extraNotes: 'Cantumkan satuan Joule pada hasil akhir perhitungan.',
+        allowResubmission: true,
+        gradingEnabled: true,
+        status: 'published',
+      },
+    ])
+    .returning();
+
+  await db.insert(assignmentRecipients).values([
+    { assignmentId: aIngXI1.id, classId: kelasXI1.id },
+    { assignmentId: aIngXI2.id, classId: kelasXI2.id },
+    { assignmentId: aFisXI1.id, classId: kelasXI1.id },
+    { assignmentId: aFisXI2.id, classId: kelasXI2.id },
+  ]);
+
+  const tEarly = new Date(Date.now() - 1000 * 60 * 60 * 28);
+  const tMid = new Date(Date.now() - 1000 * 60 * 60 * 12);
+  const tLate = new Date(Date.now() - 1000 * 60 * 60 * 2);
+
+  const insertedSubs = await db
+    .insert(submissions)
+    .values([
+      // Bahasa Inggris XI IPA 1 (5 sudah mengumpulkan; belum: Salsa Maharani)
+      {
+        assignmentId: aIngXI1.id,
+        studentId: rafi.id,
+        workStatus: 'reviewed',
+        textAnswer: 'Thesis: Structured digital literacy helps senior high students stay focused and verify credible academic sources.',
+        version: 1,
+        history: [{ version: 1, submittedAt: tEarly.toISOString(), textAnswer: 'Analytical exposition essay submitted.', isLate: false }],
+        submittedAt: tEarly,
+        isLate: false,
+      },
+      {
+        assignmentId: aIngXI1.id,
+        studentId: nadia.id,
+        workStatus: 'reviewed',
+        driveLink: 'https://drive.google.com/file/d/amelia-ing-xi1-nadia/view',
+        textAnswer: 'Uploaded complete 260-word analytical exposition PDF.',
+        version: 1,
+        history: [{ version: 1, submittedAt: tEarly.toISOString(), driveLink: 'https://drive.google.com/file/d/amelia-ing-xi1-nadia/view', isLate: false }],
+        submittedAt: tEarly,
+        isLate: false,
+      },
+      {
+        assignmentId: aIngXI1.id,
+        studentId: dimas.id,
+        workStatus: 'late',
+        textAnswer: 'Sorry Ms. Amelia for submitting late. My analytical essay covers distraction-free study routines.',
+        version: 1,
+        history: [{ version: 1, submittedAt: tLate.toISOString(), textAnswer: 'Late essay submission.', isLate: true }],
+        submittedAt: tLate,
+        isLate: true,
+      },
+      {
+        assignmentId: aIngXI1.id,
+        studentId: aulia.id,
+        workStatus: 'submitted',
+        driveLink: 'https://drive.google.com/file/d/amelia-ing-xi1-aulia/view',
+        version: 1,
+        history: [{ version: 1, submittedAt: tMid.toISOString(), driveLink: 'https://drive.google.com/file/d/amelia-ing-xi1-aulia/view', isLate: false }],
+        submittedAt: tMid,
+        isLate: false,
+      },
+      {
+        assignmentId: aIngXI1.id,
+        studentId: fajar.id,
+        workStatus: 'reviewing',
+        textAnswer: 'Digital note-taking and scheduled screen breaks significantly boost comprehension.',
+        version: 1,
+        history: [{ version: 1, submittedAt: tMid.toISOString(), textAnswer: 'Digital note-taking essay.', isLate: false }],
+        submittedAt: tMid,
+        isLate: false,
+      },
+
+      // Bahasa Inggris XI IPA 2 (5 sudah mengumpulkan; belum: Reza Mahendra)
+      {
+        assignmentId: aIngXI2.id,
+        studentId: bagas.id,
+        workStatus: 'reviewed',
+        driveLink: 'https://drive.google.com/file/d/amelia-ing-xi2-bagas/view',
+        textAnswer: 'Descriptive review about our school laboratory and reading corner.',
+        version: 1,
+        history: [{ version: 1, submittedAt: tEarly.toISOString(), driveLink: 'https://drive.google.com/file/d/amelia-ing-xi2-bagas/view', isLate: false }],
+        submittedAt: tEarly,
+        isLate: false,
+      },
+      {
+        assignmentId: aIngXI2.id,
+        studentId: citra.id,
+        workStatus: 'reviewed',
+        textAnswer: 'Bright lighting, quiet tables, and organized reference shelves support group discussions.',
+        version: 1,
+        history: [{ version: 1, submittedAt: tEarly.toISOString(), textAnswer: 'Descriptive review submitted.', isLate: false }],
+        submittedAt: tEarly,
+        isLate: false,
+      },
+      {
+        assignmentId: aIngXI2.id,
+        studentId: dinda.id,
+        workStatus: 'needs_revision',
+        driveLink: 'https://drive.google.com/file/d/amelia-ing-xi2-dinda/view',
+        textAnswer: 'Draft review uploaded.',
+        version: 1,
+        history: [{ version: 1, submittedAt: tMid.toISOString(), driveLink: 'https://drive.google.com/file/d/amelia-ing-xi2-dinda/view', isLate: false }],
+        submittedAt: tMid,
+        isLate: false,
+      },
+      {
+        assignmentId: aIngXI2.id,
+        studentId: kevin.id,
+        workStatus: 'submitted',
+        textAnswer: 'Submitted 210-word descriptive paragraph about science classroom.',
+        version: 1,
+        history: [{ version: 1, submittedAt: tMid.toISOString(), textAnswer: 'Submitted descriptive paragraph.', isLate: false }],
+        submittedAt: tMid,
+        isLate: false,
+      },
+      {
+        assignmentId: aIngXI2.id,
+        studentId: putri.id,
+        workStatus: 'reviewing',
+        driveLink: 'https://drive.google.com/file/d/amelia-ing-xi2-putri/view',
+        version: 1,
+        history: [{ version: 1, submittedAt: tMid.toISOString(), driveLink: 'https://drive.google.com/file/d/amelia-ing-xi2-putri/view', isLate: false }],
+        submittedAt: tMid,
+        isLate: false,
+      },
+
+      // Fisika XI IPA 1 (5 sudah mengumpulkan; belum: Dimas Wijaya)
+      {
+        assignmentId: aFisXI1.id,
+        studentId: rafi.id,
+        workStatus: 'reviewed',
+        driveLink: 'https://drive.google.com/file/d/amelia-fis-xi1-rafi/view',
+        textAnswer: 'Laporan praktikum Hukum Hooke lengkap dengan grafik F vs Δx dan perhitungan konstanta k.',
+        version: 1,
+        history: [{ version: 1, submittedAt: tEarly.toISOString(), driveLink: 'https://drive.google.com/file/d/amelia-fis-xi1-rafi/view', isLate: false }],
+        submittedAt: tEarly,
+        isLate: false,
+      },
+      {
+        assignmentId: aFisXI1.id,
+        studentId: nadia.id,
+        workStatus: 'reviewed',
+        driveLink: 'https://drive.google.com/file/d/amelia-fis-xi1-nadia/view',
+        version: 1,
+        history: [{ version: 1, submittedAt: tEarly.toISOString(), driveLink: 'https://drive.google.com/file/d/amelia-fis-xi1-nadia/view', isLate: false }],
+        submittedAt: tEarly,
+        isLate: false,
+      },
+      {
+        assignmentId: aFisXI1.id,
+        studentId: aulia.id,
+        workStatus: 'submitted',
+        driveLink: 'https://drive.google.com/file/d/amelia-fis-xi1-aulia/view',
+        version: 1,
+        history: [{ version: 1, submittedAt: tMid.toISOString(), driveLink: 'https://drive.google.com/file/d/amelia-fis-xi1-aulia/view', isLate: false }],
+        submittedAt: tMid,
+        isLate: false,
+      },
+      {
+        assignmentId: aFisXI1.id,
+        studentId: fajar.id,
+        workStatus: 'submitted',
+        driveLink: 'https://drive.google.com/file/d/amelia-fis-xi1-fajar/view',
+        version: 1,
+        history: [{ version: 1, submittedAt: tMid.toISOString(), driveLink: 'https://drive.google.com/file/d/amelia-fis-xi1-fajar/view', isLate: false }],
+        submittedAt: tMid,
+        isLate: false,
+      },
+      {
+        assignmentId: aFisXI1.id,
+        studentId: salsa.id,
+        workStatus: 'reviewing',
+        driveLink: 'https://drive.google.com/file/d/amelia-fis-xi1-salsa/view',
+        version: 1,
+        history: [{ version: 1, submittedAt: tMid.toISOString(), driveLink: 'https://drive.google.com/file/d/amelia-fis-xi1-salsa/view', isLate: false }],
+        submittedAt: tMid,
+        isLate: false,
+      },
+
+      // Fisika XI IPA 2 (4 sudah mengumpulkan; belum: Putri Anggraini, Reza Mahendra)
+      {
+        assignmentId: aFisXI2.id,
+        studentId: bagas.id,
+        workStatus: 'reviewed',
+        driveLink: 'https://drive.google.com/file/d/amelia-fis-xi2-bagas/view',
+        version: 1,
+        history: [{ version: 1, submittedAt: tMid.toISOString(), driveLink: 'https://drive.google.com/file/d/amelia-fis-xi2-bagas/view', isLate: false }],
+        submittedAt: tMid,
+        isLate: false,
+      },
+      {
+        assignmentId: aFisXI2.id,
+        studentId: citra.id,
+        workStatus: 'reviewed',
+        driveLink: 'https://drive.google.com/file/d/amelia-fis-xi2-citra/view',
+        version: 1,
+        history: [{ version: 1, submittedAt: tMid.toISOString(), driveLink: 'https://drive.google.com/file/d/amelia-fis-xi2-citra/view', isLate: false }],
+        submittedAt: tMid,
+        isLate: false,
+      },
+      {
+        assignmentId: aFisXI2.id,
+        studentId: dinda.id,
+        workStatus: 'submitted',
+        driveLink: 'https://drive.google.com/file/d/amelia-fis-xi2-dinda/view',
+        version: 1,
+        history: [{ version: 1, submittedAt: tMid.toISOString(), driveLink: 'https://drive.google.com/file/d/amelia-fis-xi2-dinda/view', isLate: false }],
+        submittedAt: tMid,
+        isLate: false,
+      },
+      {
+        assignmentId: aFisXI2.id,
+        studentId: kevin.id,
+        workStatus: 'reviewing',
+        driveLink: 'https://drive.google.com/file/d/amelia-fis-xi2-kevin/view',
+        version: 1,
+        history: [{ version: 1, submittedAt: tMid.toISOString(), driveLink: 'https://drive.google.com/file/d/amelia-fis-xi2-kevin/view', isLate: false }],
+        submittedAt: tMid,
+        isLate: false,
+      },
+    ])
+    .returning();
+
+  // Keep variable reference clean
+  void reza;
+
+  const findSub = (assignmentId: number, studentId: number) =>
+    insertedSubs.find((s) => s.assignmentId === assignmentId && s.studentId === studentId);
+
+  const feedbackRows: {
+    submissionId: number;
+    teacherId: number;
+    score: number | null;
+    comment: string;
+    status: string;
+  }[] = [];
+
+  const pushFb = (
+    assignmentId: number,
+    studentId: number,
+    score: number | null,
+    comment: string,
+    status: string
+  ) => {
+    const s = findSub(assignmentId, studentId);
+    if (s) {
+      feedbackRows.push({
+        submissionId: s.id,
+        teacherId: amelia.id,
+        score,
+        comment,
+        status,
+      });
+    }
+  };
+
+  pushFb(aIngXI1.id, rafi.id, 95, 'Clear thesis statement and cohesive academic connectors.', 'reviewed');
+  pushFb(aIngXI1.id, nadia.id, 92, 'Well-structured arguments with strong examples.', 'reviewed');
+  pushFb(aIngXI1.id, dimas.id, 86, 'Good arguments, please submit earlier next time.', 'reviewed');
+  pushFb(aIngXI1.id, fajar.id, null, 'Sedang memeriksa tata bahasa paragraf penutup.', 'reviewing');
+
+  pushFb(aIngXI2.id, bagas.id, 94, 'Rich sensory details and clear paragraph flow.', 'reviewed');
+  pushFb(aIngXI2.id, citra.id, 90, 'Good descriptive adjectives and neat grammar.', 'reviewed');
+  pushFb(aIngXI2.id, dinda.id, 78, 'Please expand the closing reflection paragraph.', 'needs_revision');
+  pushFb(aIngXI2.id, putri.id, null, 'Sedang memeriksa bagian akhir tulisan.', 'reviewing');
+
+  pushFb(aFisXI1.id, rafi.id, 93, 'Grafik F vs Δx rapi dan perhitungan konstanta k tepat.', 'reviewed');
+  pushFb(aFisXI1.id, nadia.id, 91, 'Analisis galat percobaan sudah sangat baik.', 'reviewed');
+  pushFb(aFisXI1.id, salsa.id, null, 'Sedang memeriksa perhitungan rata-rata pegas.', 'reviewing');
+
+  pushFb(aFisXI2.id, bagas.id, 92, 'Langkah kekekalan energi mekanik dan satuan Joule tepat.', 'reviewed');
+  pushFb(aFisXI2.id, citra.id, 89, 'Sketsa lintasan benda jelas dan perhitungan rapi.', 'reviewed');
+  pushFb(aFisXI2.id, kevin.id, null, 'Sedang memeriksa jawaban soal nomor 5 dan 6.', 'reviewing');
+
+  if (feedbackRows.length > 0) {
+    await db.insert(submissionFeedback).values(feedbackRows).onConflictDoNothing();
+  }
+
+  await db.insert(notifications).values([
+    {
+      userId: amelia.id,
+      type: 'submission_received',
+      title: 'Pengumpulan Bahasa Inggris (XI IPA 1 & XI IPA 2)',
+      message: '5 siswa XI IPA 1 dan 5 siswa XI IPA 2 telah mengumpulkan tugas Bahasa Inggris.',
+      linkPath: '/submissions',
+      isRead: false,
+    },
+    {
+      userId: amelia.id,
+      type: 'submission_received',
+      title: 'Pengumpulan Fisika (XI IPA 1 & XI IPA 2)',
+      message: '5 siswa XI IPA 1 dan 4 siswa XI IPA 2 telah mengumpulkan tugas Fisika.',
+      linkPath: '/submissions',
+      isRead: false,
+    },
+  ]);
+}
+

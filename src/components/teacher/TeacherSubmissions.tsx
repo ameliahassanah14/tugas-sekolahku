@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  CheckCircle2,
+  Clock,
   Download,
   ExternalLink,
   FileText,
@@ -8,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api.ts';
-import { formatIndonesianDateTime } from '../../lib/formatters.ts';
+import { formatIndonesianDate, formatIndonesianDateTime } from '../../lib/formatters.ts';
 import { StatusText } from '../StatusText.tsx';
 import {
   ClassOption,
@@ -42,8 +44,54 @@ interface TeacherSubmissionItem {
   feedback: FeedbackRecord | null;
 }
 
+interface NotSubmittedItem {
+  assignmentId: number;
+  assignmentTitle: string;
+  subjectId: number;
+  subjectName: string;
+  dueDate: string;
+  dueTime: string;
+  studentId: number;
+  studentName: string;
+  studentNumber: string | null;
+  classId: number;
+  className: string;
+  workStatus: 'not_started';
+}
+
+interface AssignmentSummary {
+  assignmentId: number;
+  title: string;
+  subjectId: number;
+  subjectName: string;
+  dueDate: string;
+  dueTime: string;
+  classIds: number[];
+  classNames: string[];
+  totalStudents: number;
+  submittedCount: number;
+  notSubmittedCount: number;
+  submittedStudents: {
+    studentId: number;
+    fullName: string;
+    classId: number;
+    className: string;
+    workStatus: string;
+    isLate: boolean;
+  }[];
+  notSubmittedStudents: {
+    studentId: number;
+    fullName: string;
+    studentNumber: string | null;
+    classId: number;
+    className: string;
+  }[];
+}
+
 export const TeacherSubmissions: React.FC = () => {
   const [items, setItems] = useState<TeacherSubmissionItem[]>([]);
+  const [summaries, setSummaries] = useState<AssignmentSummary[]>([]);
+  const [notSubmittedItems, setNotSubmittedItems] = useState<NotSubmittedItem[]>([]);
   const [subjects, setSubjects] = useState<SubjectOption[]>([]);
   const [classes, setClasses] = useState<ClassOption[]>([]);
   const [loading, setLoading] = useState(true);
@@ -66,10 +114,16 @@ export const TeacherSubmissions: React.FC = () => {
     setLoading(true);
     try {
       const [sRes, mRes] = await Promise.all([
-        apiRequest<{ submissions: TeacherSubmissionItem[] }>('/api/teacher/submissions'),
+        apiRequest<{
+          submissions: TeacherSubmissionItem[];
+          assignmentSummaries?: AssignmentSummary[];
+          notSubmittedItems?: NotSubmittedItem[];
+        }>('/api/teacher/submissions'),
         apiRequest<{ classes: ClassOption[]; subjects: SubjectOption[] }>('/api/teacher/meta'),
       ]);
       setItems(sRes.submissions);
+      setSummaries(sRes.assignmentSummaries ?? []);
+      setNotSubmittedItems(sRes.notSubmittedItems ?? []);
       setClasses(mRes.classes);
       setSubjects(mRes.subjects);
     } finally {
@@ -118,7 +172,38 @@ export const TeacherSubmissions: React.FC = () => {
     }
   };
 
+  const filteredSummaries = summaries
+    .filter((sum) => {
+      if (subjectFilter !== 'all' && String(sum.subjectId) !== subjectFilter) return false;
+      if (classFilter !== 'all' && !sum.classIds.includes(Number(classFilter))) return false;
+      if (searchStudent.trim()) {
+        const q = searchStudent.toLowerCase();
+        const matchesTitle = sum.title.toLowerCase().includes(q);
+        const matchesSubmitted = sum.submittedStudents.some((s) => s.fullName.toLowerCase().includes(q));
+        const matchesPending = sum.notSubmittedStudents.some((s) => s.fullName.toLowerCase().includes(q));
+        if (!matchesTitle && !matchesSubmitted && !matchesPending) return false;
+      }
+      return true;
+    })
+    .map((sum) => {
+      if (classFilter === 'all') return sum;
+      const cid = Number(classFilter);
+      const subStudents = sum.submittedStudents.filter((s) => s.classId === cid);
+      const pendStudents = sum.notSubmittedStudents.filter((s) => s.classId === cid);
+      return {
+        ...sum,
+        submittedStudents: subStudents,
+        notSubmittedStudents: pendStudents,
+        submittedCount: subStudents.length,
+        notSubmittedCount: pendStudents.length,
+        totalStudents: subStudents.length + pendStudents.length,
+      };
+    });
+
+  const showOnlyPending = statusFilter === 'not_submitted';
+
   const filtered = items.filter((item) => {
+    if (showOnlyPending) return false;
     if (subjectFilter !== 'all' && String(item.subjectId) !== subjectFilter) return false;
     if (classFilter !== 'all' && String(item.classId) !== classFilter) return false;
     if (statusFilter !== 'all' && item.workStatus !== statusFilter) return false;
@@ -127,6 +212,22 @@ export const TeacherSubmissions: React.FC = () => {
     } else if (dateFilter && !item.submittedAt) {
       return false;
     }
+    if (searchStudent.trim()) {
+      const q = searchStudent.toLowerCase();
+      if (
+        !item.studentName.toLowerCase().includes(q) &&
+        !item.assignmentTitle.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const filteredPending = notSubmittedItems.filter((item) => {
+    if (!showOnlyPending) return false;
+    if (subjectFilter !== 'all' && String(item.subjectId) !== subjectFilter) return false;
+    if (classFilter !== 'all' && String(item.classId) !== classFilter) return false;
     if (searchStudent.trim()) {
       const q = searchStudent.toLowerCase();
       if (
@@ -185,7 +286,8 @@ export const TeacherSubmissions: React.FC = () => {
           onChange={(e) => setStatusFilter(e.target.value)}
           className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm"
         >
-          <option value="all">Semua Status</option>
+          <option value="all">Semua Status (Sudah Mengumpulkan)</option>
+          <option value="not_submitted">Belum mengumpulkan</option>
           <option value="submitted">Sudah dikumpulkan</option>
           <option value="late">Terlambat dikumpulkan</option>
           <option value="reviewing">Sedang diperiksa</option>
@@ -201,10 +303,138 @@ export const TeacherSubmissions: React.FC = () => {
         />
       </div>
 
+      {/* Ringkasan Sudah & Belum Mengumpulkan per Tugas */}
+      {!loading && filteredSummaries.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                Ringkasan Sudah &amp; Belum Mengumpulkan per Tugas
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Pantau jumlah siswa yang sudah mengumpulkan beserta nama siswa yang belum mengumpulkan.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {filteredSummaries.map((sum) => (
+              <div
+                key={sum.assignmentId}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-sky-50/30 dark:bg-slate-800/30 p-4 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-sky-700 dark:text-sky-300">
+                      {sum.subjectName} · {sum.classNames.join(', ')}
+                    </div>
+                    <h4 className="font-display text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+                      {sum.title}
+                    </h4>
+                  </div>
+                  <div className="text-right shrink-0 font-mono-num text-xs text-slate-500 dark:text-slate-400">
+                    Deadline {formatIndonesianDate(sum.dueDate)}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div className="rounded-lg bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-900/50 p-3">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <span className="font-mono-num">
+                        Sudah Mengumpulkan ({sum.submittedCount} orang)
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {sum.submittedStudents.length > 0
+                        ? sum.submittedStudents
+                            .map((s) => `${s.fullName} (${s.className})`)
+                            .join(', ')
+                        : 'Belum ada siswa yang mengumpulkan.'}
+                    </p>
+                  </div>
+
+                  <div className="rounded-lg bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-900/50 p-3">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                      <Clock className="h-3.5 w-3.5 shrink-0" />
+                      <span className="font-mono-num">
+                        Belum Mengumpulkan ({sum.notSubmittedCount} orang)
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {sum.notSubmittedStudents.length > 0
+                        ? sum.notSubmittedStudents
+                            .map((s) => `${s.fullName} (${s.className})`)
+                            .join(', ')
+                        : 'Semua siswa pada kelas terkait sudah mengumpulkan.'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Table */}
       <div className="bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-800 rounded-2xl overflow-hidden">
         {loading ? (
           <div className="p-8 text-center text-sm text-slate-500">Memuat daftar pengumpulan...</div>
+        ) : showOnlyPending ? (
+          filteredPending.length === 0 ? (
+            <div className="p-10 text-center text-sm text-slate-500">
+              Tidak ada siswa yang belum mengumpulkan untuk filter ini.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-100 dark:border-slate-800 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    <th className="py-3.5 px-4">Nama Siswa</th>
+                    <th className="py-3.5 px-4">Kelas</th>
+                    <th className="py-3.5 px-4">Judul Tugas</th>
+                    <th className="py-3.5 px-4">Batas Pengumpulan</th>
+                    <th className="py-3.5 px-4">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+                  {filteredPending.map((item) => (
+                    <tr
+                      key={`${item.assignmentId}-${item.studentId}`}
+                      className="hover:bg-sky-50/40 dark:hover:bg-slate-800/40 transition-colors"
+                    >
+                      <td className="py-3.5 px-4 font-semibold text-slate-900 dark:text-white">
+                        {item.studentName}
+                        {item.studentNumber && (
+                          <div className="text-xs font-normal text-slate-500 font-mono-num">
+                            NIS {item.studentNumber}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {item.className}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <div className="font-medium text-slate-900 dark:text-white">
+                          {item.assignmentTitle}
+                        </div>
+                        <div className="text-xs text-slate-500">{item.subjectName}</div>
+                      </td>
+                      <td className="py-3.5 px-4 font-mono-num text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {formatIndonesianDate(item.dueDate)} · {item.dueTime} WIB
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+                          <Clock className="h-3.5 w-3.5" />
+                          <span>Belum mengumpulkan</span>
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
         ) : filtered.length === 0 ? (
           <div className="p-10 text-center text-sm text-slate-500">
             Belum ada pengumpulan siswa yang sesuai filter.

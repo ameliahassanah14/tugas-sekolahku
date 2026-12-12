@@ -744,14 +744,38 @@ export function createExpressApp() {
   app.get('/api/teacher/meta', requireAuth, requireTeacher, async (req: AuthRequest, res: Response) => {
     try {
       const user = req.authUser!;
-      const schoolFilter = user.schoolId ? eq(classes.schoolId, user.schoolId) : undefined;
-      const subjFilter = user.schoolId ? eq(subjects.schoolId, user.schoolId) : undefined;
+      const assignedPairs = await db
+        .select({
+          subjectId: teacherSubjects.subjectId,
+          classId: teacherSubjects.classId,
+        })
+        .from(teacherSubjects)
+        .where(eq(teacherSubjects.teacherId, user.id));
+
+      const assignedClassIds = Array.from(new Set(assignedPairs.map((t) => t.classId)));
+      const assignedSubjectIds = Array.from(new Set(assignedPairs.map((t) => t.subjectId)));
+
+      const classFilter =
+        assignedClassIds.length > 0
+          ? inArray(classes.id, assignedClassIds)
+          : user.schoolId
+            ? eq(classes.schoolId, user.schoolId)
+            : undefined;
+      const subjFilter =
+        assignedSubjectIds.length > 0
+          ? inArray(subjects.id, assignedSubjectIds)
+          : user.schoolId
+            ? eq(subjects.schoolId, user.schoolId)
+            : undefined;
 
       const [allClasses, allSubjects] = await Promise.all([
-        db.select().from(classes).where(schoolFilter).orderBy(asc(classes.name)),
+        db.select().from(classes).where(classFilter).orderBy(asc(classes.name)),
         db.select().from(subjects).where(subjFilter).orderBy(asc(subjects.name)),
       ]);
-      res.json({ classes: allClasses, subjects: allSubjects });
+      res.json({
+        classes: allClasses,
+        subjects: allSubjects,
+      });
     } catch (error) {
       console.error('Failed to load teacher meta:', error);
       res.status(500).json({ error: 'Gagal memuat daftar kelas dan mata pelajaran.' });
@@ -1370,40 +1394,59 @@ export function createExpressApp() {
           title: assignments.title,
           dueDate: assignments.dueDate,
           dueTime: assignments.dueTime,
+          status: assignments.status,
           gradingEnabled: assignments.gradingEnabled,
           subjectId: subjects.id,
           subjectName: subjects.name,
         })
         .from(assignments)
         .innerJoin(subjects, eq(assignments.subjectId, subjects.id))
-        .where(eq(assignments.teacherId, teacher.id));
+        .where(eq(assignments.teacherId, teacher.id))
+        .orderBy(desc(assignments.createdAt));
 
       if (teacherAssignments.length === 0) {
-        return res.json({ submissions: [] });
+        return res.json({ submissions: [], assignmentSummaries: [], notSubmittedItems: [] });
       }
 
       const assignmentIds = teacherAssignments.map((a) => a.id);
-      const subRows = await db
-        .select({
-          id: submissions.id,
-          assignmentId: submissions.assignmentId,
-          studentId: submissions.studentId,
-          studentName: users.fullName,
-          studentNumber: users.studentNumber,
-          workStatus: submissions.workStatus,
-          fileUrl: submissions.fileUrl,
-          fileName: submissions.fileName,
-          driveLink: submissions.driveLink,
-          textAnswer: submissions.textAnswer,
-          version: submissions.version,
-          history: submissions.history,
-          submittedAt: submissions.submittedAt,
-          isLate: submissions.isLate,
-        })
-        .from(submissions)
-        .innerJoin(users, eq(submissions.studentId, users.id))
-        .where(inArray(submissions.assignmentId, assignmentIds))
-        .orderBy(desc(submissions.submittedAt));
+      const [subRows, recRosterRows] = await Promise.all([
+        db
+          .select({
+            id: submissions.id,
+            assignmentId: submissions.assignmentId,
+            studentId: submissions.studentId,
+            studentName: users.fullName,
+            studentNumber: users.studentNumber,
+            workStatus: submissions.workStatus,
+            fileUrl: submissions.fileUrl,
+            fileName: submissions.fileName,
+            driveLink: submissions.driveLink,
+            textAnswer: submissions.textAnswer,
+            version: submissions.version,
+            history: submissions.history,
+            submittedAt: submissions.submittedAt,
+            isLate: submissions.isLate,
+          })
+          .from(submissions)
+          .innerJoin(users, eq(submissions.studentId, users.id))
+          .where(inArray(submissions.assignmentId, assignmentIds))
+          .orderBy(desc(submissions.submittedAt)),
+        db
+          .select({
+            assignmentId: assignmentRecipients.assignmentId,
+            classId: classes.id,
+            className: classes.name,
+            studentId: users.id,
+            studentName: users.fullName,
+            studentNumber: users.studentNumber,
+          })
+          .from(assignmentRecipients)
+          .innerJoin(classes, eq(assignmentRecipients.classId, classes.id))
+          .leftJoin(classMembers, eq(classMembers.classId, classes.id))
+          .leftJoin(users, eq(classMembers.studentId, users.id))
+          .where(inArray(assignmentRecipients.assignmentId, assignmentIds))
+          .orderBy(asc(classes.name), asc(users.fullName)),
+      ]);
 
       const submittedStatuses = new Set(['submitted', 'late', 'reviewing', 'reviewed', 'needs_revision']);
       const activeSubs = subRows.filter((s) => submittedStatuses.has(s.workStatus));
@@ -1448,7 +1491,106 @@ export function createExpressApp() {
         };
       });
 
-      res.json({ submissions: list });
+      const activeSubByPair = new Map<string, (typeof activeSubs)[number]>();
+      for (const s of activeSubs) {
+        activeSubByPair.set(`${s.assignmentId}:${s.studentId}`, s);
+      }
+
+      const notSubmittedItems: {
+        assignmentId: number;
+        assignmentTitle: string;
+        subjectId: number;
+        subjectName: string;
+        dueDate: string;
+        dueTime: string;
+        studentId: number;
+        studentName: string;
+        studentNumber: string | null;
+        classId: number;
+        className: string;
+        workStatus: 'not_started';
+      }[] = [];
+
+      const assignmentSummaries = teacherAssignments
+        .filter((a) => a.status === 'published')
+        .map((a) => {
+          const rowsForAssign = recRosterRows.filter((r) => r.assignmentId === a.id);
+          const classIds = Array.from(new Set(rowsForAssign.map((r) => r.classId)));
+          const classNames = Array.from(new Set(rowsForAssign.map((r) => r.className)));
+
+          const seenStudents = new Set<number>();
+          const submittedStudents: {
+            studentId: number;
+            fullName: string;
+            classId: number;
+            className: string;
+            workStatus: string;
+            isLate: boolean;
+          }[] = [];
+          const notSubmittedStudents: {
+            studentId: number;
+            fullName: string;
+            studentNumber: string | null;
+            classId: number;
+            className: string;
+          }[] = [];
+
+          for (const r of rowsForAssign) {
+            if (!r.studentId || !r.studentName || seenStudents.has(r.studentId)) continue;
+            seenStudents.add(r.studentId);
+            const active = activeSubByPair.get(`${a.id}:${r.studentId}`);
+            if (active) {
+              submittedStudents.push({
+                studentId: r.studentId,
+                fullName: r.studentName,
+                classId: r.classId,
+                className: r.className,
+                workStatus: active.workStatus,
+                isLate: active.isLate,
+              });
+            } else {
+              notSubmittedStudents.push({
+                studentId: r.studentId,
+                fullName: r.studentName,
+                studentNumber: r.studentNumber,
+                classId: r.classId,
+                className: r.className,
+              });
+              notSubmittedItems.push({
+                assignmentId: a.id,
+                assignmentTitle: a.title,
+                subjectId: a.subjectId,
+                subjectName: a.subjectName,
+                dueDate: a.dueDate,
+                dueTime: a.dueTime,
+                studentId: r.studentId,
+                studentName: r.studentName,
+                studentNumber: r.studentNumber,
+                classId: r.classId,
+                className: r.className,
+                workStatus: 'not_started',
+              });
+            }
+          }
+
+          return {
+            assignmentId: a.id,
+            title: a.title,
+            subjectId: a.subjectId,
+            subjectName: a.subjectName,
+            dueDate: a.dueDate,
+            dueTime: a.dueTime,
+            classIds,
+            classNames,
+            totalStudents: seenStudents.size,
+            submittedCount: submittedStudents.length,
+            notSubmittedCount: notSubmittedStudents.length,
+            submittedStudents,
+            notSubmittedStudents,
+          };
+        });
+
+      res.json({ submissions: list, assignmentSummaries, notSubmittedItems });
     } catch (error) {
       console.error('Get teacher submissions failed:', error);
       res.status(500).json({ error: 'Gagal memuat daftar pengumpulan siswa.' });
@@ -2729,8 +2871,9 @@ export function createExpressApp() {
   // ADMIN / PENGELOLA ENDPOINTS
   // =========================================================================
 
-  app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req: AuthRequest, res: Response) => {
+  app.get('/api/admin/overview', requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
     try {
+      const currentUser = req.authUser!;
       const [allSchools, allClasses, allSubjects, allUsers, allAssignments, allSubs] =
         await Promise.all([
           db.select().from(schools).orderBy(asc(schools.id)),
@@ -2775,6 +2918,29 @@ export function createExpressApp() {
       const subjMap = new Map(allSubjects.map((s) => [s.id, s]));
       const userMap = new Map(allUsers.map((u) => [u.id, u]));
 
+      const isTeacher = currentUser.role === 'teacher';
+      const myTeacherSubjRows = isTeacher
+        ? teacherSubjRows.filter((ts) => ts.teacherId === currentUser.id)
+        : [];
+      const mySubjectIds = new Set(myTeacherSubjRows.map((ts) => ts.subjectId));
+      const myClassIds = new Set(myTeacherSubjRows.map((ts) => ts.classId));
+
+      const visibleClasses =
+        isTeacher && myClassIds.size > 0
+          ? allClasses.filter((c) => myClassIds.has(c.id))
+          : allClasses;
+      const visibleSubjects =
+        isTeacher && mySubjectIds.size > 0
+          ? allSubjects.filter((s) => mySubjectIds.has(s.id))
+          : allSubjects;
+      const visibleAssignments = isTeacher
+        ? allAssignments.filter((a) => a.teacherId === currentUser.id)
+        : allAssignments;
+      const visibleAssignmentIds = new Set(visibleAssignments.map((a) => a.id));
+      const visibleSubs = isTeacher
+        ? allSubs.filter((s) => visibleAssignmentIds.has(s.assignmentId))
+        : allSubs;
+
       const enrichedUsers = allUsers.map((u) => {
         const stuClasses = memberRows
           .filter((m) => m.studentId === u.id)
@@ -2791,12 +2957,12 @@ export function createExpressApp() {
         return { ...u, classes: stuClasses, teachingSubjects: tSubjs };
       });
 
-      const enrichedAssignments = allAssignments.map((a) => {
+      const enrichedAssignments = visibleAssignments.map((a) => {
         const recs = recRows.filter((r) => r.assignmentId === a.id);
         const classNames = Array.from(
           new Set(recs.map((r) => classMap.get(r.classId)?.name).filter(Boolean))
         );
-        const subsCount = allSubs.filter(
+        const subsCount = visibleSubs.filter(
           (s) =>
             s.assignmentId === a.id &&
             ['submitted', 'late', 'reviewing', 'reviewed', 'needs_revision'].includes(s.workStatus)
@@ -2815,15 +2981,15 @@ export function createExpressApp() {
         stats: {
           teachers: allUsers.filter((u) => u.role === 'teacher').length,
           students: allUsers.filter((u) => u.role === 'student').length,
-          classes: allClasses.length,
-          subjects: allSubjects.length,
-          assignments: allAssignments.length,
-          submissions: allSubs.filter((s) =>
+          classes: visibleClasses.length,
+          subjects: visibleSubjects.length,
+          assignments: visibleAssignments.length,
+          submissions: visibleSubs.filter((s) =>
             ['submitted', 'late', 'reviewing', 'reviewed', 'needs_revision'].includes(s.workStatus)
           ).length,
         },
-        classes: allClasses,
-        subjects: allSubjects,
+        classes: visibleClasses,
+        subjects: visibleSubjects,
         users: enrichedUsers,
         assignments: enrichedAssignments,
       });
@@ -2875,6 +3041,27 @@ export function createExpressApp() {
           academicYear: (academicYear || '2026/2027').trim(),
         })
         .returning();
+
+      if (req.authUser!.role === 'teacher') {
+        const mySubjs = await db
+          .select({ subjectId: teacherSubjects.subjectId })
+          .from(teacherSubjects)
+          .where(eq(teacherSubjects.teacherId, req.authUser!.id));
+        const uniqueSubjIds = Array.from(new Set(mySubjs.map((s) => s.subjectId)));
+        if (uniqueSubjIds.length > 0) {
+          await db
+            .insert(teacherSubjects)
+            .values(
+              uniqueSubjIds.map((subjectId) => ({
+                teacherId: req.authUser!.id,
+                subjectId,
+                classId: created.id,
+              }))
+            )
+            .onConflictDoNothing();
+        }
+      }
+
       res.status(201).json({ classItem: created });
     } catch (error) {
       console.error('Create class failed:', error);
@@ -2930,6 +3117,36 @@ export function createExpressApp() {
           colorToken: 'sky',
         })
         .returning();
+
+      if (req.authUser!.role === 'teacher') {
+        const myClasses = await db
+          .select({ classId: teacherSubjects.classId })
+          .from(teacherSubjects)
+          .where(eq(teacherSubjects.teacherId, req.authUser!.id));
+        const classIdsToLink =
+          myClasses.length > 0
+            ? Array.from(new Set(myClasses.map((c) => c.classId)))
+            : (
+                await db
+                  .select({ id: classes.id })
+                  .from(classes)
+                  .where(eq(classes.schoolId, schoolRow.id))
+              ).map((c) => c.id);
+
+        if (classIdsToLink.length > 0) {
+          await db
+            .insert(teacherSubjects)
+            .values(
+              classIdsToLink.map((classId) => ({
+                teacherId: req.authUser!.id,
+                subjectId: created.id,
+                classId,
+              }))
+            )
+            .onConflictDoNothing();
+        }
+      }
+
       res.status(201).json({ subject: created });
     } catch (error) {
       console.error('Create subject failed:', error);
@@ -2959,6 +3176,38 @@ export function createExpressApp() {
   app.delete('/api/admin/subjects/:id', requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
     try {
       const id = Number(req.params.id);
+      const subjAssignments = await db
+        .select({ id: assignments.id, teacherId: assignments.teacherId })
+        .from(assignments)
+        .where(eq(assignments.subjectId, id));
+
+      if (req.authUser!.role === 'teacher') {
+        const usedByMe = subjAssignments.some((a) => a.teacherId === req.authUser!.id);
+        if (usedByMe) {
+          return res.status(400).json({ error: 'Mata pelajaran masih digunakan pada tugas Anda.' });
+        }
+        await db
+          .delete(teacherSubjects)
+          .where(
+            and(
+              eq(teacherSubjects.teacherId, req.authUser!.id),
+              eq(teacherSubjects.subjectId, id)
+            )
+          );
+        const remainingLinks = await db
+          .select({ id: teacherSubjects.id })
+          .from(teacherSubjects)
+          .where(eq(teacherSubjects.subjectId, id))
+          .limit(1);
+        if (subjAssignments.length === 0 && remainingLinks.length === 0) {
+          await db.delete(subjects).where(eq(subjects.id, id));
+        }
+        return res.json({ ok: true });
+      }
+
+      if (subjAssignments.length > 0) {
+        return res.status(400).json({ error: 'Mata pelajaran masih digunakan pada tugas.' });
+      }
       await db.delete(subjects).where(eq(subjects.id, id));
       res.json({ ok: true });
     } catch (error) {
