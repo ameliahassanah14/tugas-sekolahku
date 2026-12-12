@@ -6,7 +6,6 @@ import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import multer from 'multer';
-import { fileURLToPath } from 'url';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 
 import { db, isDatabaseConfigured } from '../db/index.ts';
@@ -40,8 +39,6 @@ import type { AuthRequest, AuthenticatedUser } from '../middleware/auth.ts';
 
 dotenv.config();
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 let uploadsDir = path.resolve(process.cwd(), 'uploads');
 try {
   fs.mkdirSync(uploadsDir, { recursive: true });

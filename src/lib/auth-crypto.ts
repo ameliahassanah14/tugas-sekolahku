@@ -3,7 +3,12 @@ import crypto from 'crypto';
 const EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSessionSecret(): string {
-  return process.env.SESSION_SECRET || EPHEMERAL_SECRET;
+  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
+  const dbMaterial = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.SQL_PASSWORD;
+  if (dbMaterial) {
+    return crypto.createHmac('sha256', 'tugas-sekolahku-session-v1').update(dbMaterial).digest('hex');
+  }
+  return EPHEMERAL_SECRET;
 }
 
 export function hashPassword(password: string): string {
