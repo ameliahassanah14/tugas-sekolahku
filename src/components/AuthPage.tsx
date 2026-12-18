@@ -44,7 +44,7 @@ export const AuthPage: React.FC = () => {
             <AppLogo className="h-6 w-6" />
           </div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Tugas Sekolahku
+            Tugas Akademikku
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
             Sistem Manajemen Tugas, Jadwal Akademik, dan Pengumpulan Digital

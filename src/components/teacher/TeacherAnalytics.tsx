@@ -63,11 +63,6 @@ export const TeacherAnalytics: React.FC = () => {
     return true;
   });
 
-  // Donut Ring values
-  const radius = 52;
-  const circumference = 2 * Math.PI * radius;
-  const dashOffset = circumference - (data.summary.averageRate / 100) * circumference;
-
   return (
     <div className="space-y-6">
       {/* Top KPI Cards */}
@@ -98,114 +93,73 @@ export const TeacherAnalytics: React.FC = () => {
         </div>
       </div>
 
-      {/* Charts Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Donut Chart */}
-        <div className="lg:col-span-4 bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-800 rounded-2xl p-6 flex flex-col items-center justify-center">
-          <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white self-start mb-4">
-            Rasio Pengumpulan Keseluruhan
+      {/* Subject & Class Progress Summaries (No Bar/Donut Charts) */}
+      <div className="bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-800 rounded-2xl p-6 space-y-6">
+        <div>
+          <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+            Perkembangan Penyelesaian Berdasarkan Mata Pelajaran
           </h3>
-          <div className="relative flex items-center justify-center">
-            <svg width="140" height="140" viewBox="0 0 140 140" className="-rotate-90">
-              <circle
-                cx="70"
-                cy="70"
-                r={radius}
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="14"
-                className="text-sky-100 dark:text-slate-800"
-              />
-              <circle
-                cx="70"
-                cy="70"
-                r={radius}
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="14"
-                strokeDasharray={circumference}
-                strokeDashoffset={dashOffset}
-                strokeLinecap="round"
-                className="text-sky-600 transition-all duration-500"
-              />
-            </svg>
-            <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className="font-mono-num text-2xl font-bold text-slate-900 dark:text-white">
-                {data.summary.averageRate}%
-              </span>
-              <span className="text-[11px] text-slate-500">Terkumpul</span>
-            </div>
-          </div>
-          <div className="mt-4 flex items-center gap-4 text-xs text-slate-600 dark:text-slate-300 font-mono-num">
-            <span>Sudah: {data.summary.totalSubmissions}</span>
-            <span aria-hidden="true">·</span>
-            <span>Belum: {data.summary.pendingSubmissions}</span>
-          </div>
-        </div>
-
-        {/* Bar Chart Per Subject */}
-        <div className="lg:col-span-8 bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-800 rounded-2xl p-6">
-          <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white mb-4">
-            Rekap Pengumpulan per Mata Pelajaran
-          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Persentase penyelesaian tugas siswa untuk setiap mata pelajaran yang diajarkan.
+          </p>
           {data.perSubject.length === 0 ? (
-            <p className="text-sm text-slate-500 py-8 text-center">Belum ada data mata pelajaran.</p>
+            <p className="text-sm text-slate-500 py-6 text-center">Belum ada data mata pelajaran.</p>
           ) : (
-            <div className="space-y-4">
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {data.perSubject.map((s) => (
-                <div key={s.subjectName}>
-                  <div className="flex items-center justify-between text-xs mb-1.5">
-                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                <div
+                  key={s.subjectName}
+                  className="rounded-xl border border-sky-100 dark:border-slate-800 bg-sky-50/40 dark:bg-slate-800/40 p-4 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                       {s.subjectName}
-                    </span>
-                    <span className="font-mono-num text-slate-600 dark:text-slate-300">
-                      {s.submittedSlots}/{s.totalSlots} ({s.percentage}%)
-                    </span>
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-num mt-0.5">
+                      {s.submittedSlots} dari {s.totalSlots} pengumpulan
+                    </div>
                   </div>
-                  <div className="h-3 w-full rounded-full bg-sky-100 dark:bg-slate-800 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-sky-600"
-                      style={{ width: `${s.percentage}%` }}
-                    />
+                  <div className="font-mono-num text-xl font-bold text-sky-700 dark:text-sky-300 shrink-0">
+                    {s.percentage}%
                   </div>
                 </div>
               ))}
             </div>
           )}
+        </div>
 
-          {data.perClass.length > 0 && (
-            <div className="mt-6 pt-5 border-t border-slate-100 dark:border-slate-800">
-              <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-3">
-                Rekap Berdasarkan Kelas
-              </h4>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {data.perClass.map((c) => (
-                  <div
-                    key={c.className}
-                    className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between"
-                  >
-                    <div>
-                      <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                        {c.className}
-                      </div>
-                      <div className="text-xs text-slate-500 font-mono-num">
-                        Terlambat: {c.lateSlots}
-                      </div>
+        {data.perClass.length > 0 && (
+          <div className="pt-5 border-t border-slate-100 dark:border-slate-800">
+            <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-3">
+              Rekap Berdasarkan Kelas
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {data.perClass.map((c) => (
+                <div
+                  key={c.className}
+                  className="rounded-xl border border-slate-200 dark:border-slate-700 p-3.5 flex items-center justify-between"
+                >
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                      {c.className}
                     </div>
-                    <div className="text-right font-mono-num">
-                      <div className="text-sm font-bold text-sky-700 dark:text-sky-300">
-                        {c.percentage}%
-                      </div>
-                      <div className="text-xs text-slate-500">
-                        {c.submittedSlots}/{c.totalSlots}
-                      </div>
+                    <div className="text-xs text-slate-500 font-mono-num">
+                      Terlambat: {c.lateSlots}
                     </div>
                   </div>
-                ))}
-              </div>
+                  <div className="text-right font-mono-num">
+                    <div className="text-base font-bold text-sky-700 dark:text-sky-300">
+                      {c.percentage}%
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {c.submittedSlots}/{c.totalSlots}
+                    </div>
+                  </div>
+                </div>
+              ))}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Per Assignment Detailed Table with Search & Filter */}

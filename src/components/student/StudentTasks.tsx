@@ -1,18 +1,27 @@
 import React, { useEffect, useState } from 'react';
 import {
   CalendarClock,
+  Camera,
   CheckCircle2,
   Download,
   ExternalLink,
+  Eye,
+  FileText,
   FileUp,
   History,
+  ImagePlus,
   Plus,
   Search,
   Send,
   Trash2,
   X,
 } from 'lucide-react';
-import { apiRequest, uploadFile } from '../../lib/api.ts';
+import {
+  apiRequest,
+  downloadAuthenticatedFile,
+  getFileTypeLabel,
+  uploadFile,
+} from '../../lib/api.ts';
 import {
   formatIndonesianDate,
   formatIndonesianDateTime,
@@ -21,7 +30,38 @@ import {
   getReminderLabel,
 } from '../../lib/formatters.ts';
 import { StatusText } from '../StatusText.tsx';
-import { PersonalTask, StudentAssignment, WorkStatus } from '../../types.ts';
+import { AuthImage } from '../shared/AuthImage.tsx';
+import { FilePreviewModal, PreviewFileTarget } from '../shared/FilePreviewModal.tsx';
+import { PersonalTask, StudentAssignment, SubmissionAttachment, WorkStatus } from '../../types.ts';
+
+function isPhotoAttachment(att: SubmissionAttachment): boolean {
+  if (att.kind === 'photo') return true;
+  if (att.mimeType && att.mimeType.toLowerCase().startsWith('image/')) return true;
+  return /\.(png|jpe?g|webp|gif|heic|heif)(\?|$)/i.test(`${att.fileName} ${att.fileUrl}`);
+}
+
+function getEffectiveAttachments(
+  sub?: {
+    attachments?: SubmissionAttachment[];
+    fileUrl?: string | null;
+    fileName?: string | null;
+  } | null
+): SubmissionAttachment[] {
+  if (!sub) return [];
+  if (sub.attachments && sub.attachments.length > 0) return sub.attachments;
+  if (sub.fileUrl) {
+    return [
+      {
+        fileUrl: sub.fileUrl,
+        fileName: sub.fileName || 'Lampiran Tugas',
+        kind: /\.(png|jpe?g|webp|gif|heic|heif)(\?|$)/i.test(`${sub.fileName || ''} ${sub.fileUrl}`)
+          ? 'photo'
+          : 'document',
+      },
+    ];
+  }
+  return [];
+}
 
 export const StudentTasks: React.FC<{
   initialAssignmentId?: number | null;
@@ -38,13 +78,14 @@ export const StudentTasks: React.FC<{
   // Detail & Submission Modal
   const [selected, setSelected] = useState<StudentAssignment | null>(null);
   const [submitOpen, setSubmitOpen] = useState(false);
-  const [fileUrl, setFileUrl] = useState<string | null>(null);
-  const [fileName, setFileName] = useState<string | null>(null);
+  const [attachments, setAttachments] = useState<SubmissionAttachment[]>([]);
   const [driveLink, setDriveLink] = useState('');
   const [textAnswer, setTextAnswer] = useState('');
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [previewPhoto, setPreviewPhoto] = useState<SubmissionAttachment | null>(null);
+  const [previewMaterial, setPreviewMaterial] = useState<PreviewFileTarget | null>(null);
 
   // Schedule form inside Detail
   const [schedDate, setSchedDate] = useState(new Date().toISOString().slice(0, 10));
@@ -97,11 +138,16 @@ export const StudentTasks: React.FC<{
   const openAssignmentDetail = (a: StudentAssignment) => {
     setSelected(a);
     setSubmitOpen(false);
-    setFileUrl(a.submission?.fileUrl ?? null);
-    setFileName(a.submission?.fileName ?? null);
-    setDriveLink(a.submission?.driveLink ?? '');
+    setAttachments(getEffectiveAttachments(a.submission));
+    const rawDrive = a.submission?.driveLink ?? '';
+    const isLegacyPlaceholderDrive = /^https?:\/\/drive\.google\.com\/file\/d\/(demo-|amelia-)/i.test(
+      rawDrive.trim()
+    );
+    setDriveLink(isLegacyPlaceholderDrive ? '' : rawDrive);
     setTextAnswer(a.submission?.textAnswer ?? '');
     setSubmitError(null);
+    setPreviewPhoto(null);
+    setPreviewMaterial(null);
     setSchedDate(a.schedule?.scheduledDate || new Date().toISOString().slice(0, 10));
     setSchedTime(a.schedule?.scheduledTime || '19:00');
     setReminderType(a.schedule?.reminderType || 'one_hour_before_schedule');
@@ -123,20 +169,40 @@ export const StudentTasks: React.FC<{
     );
   };
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleFilesSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    forcedKind?: 'photo' | 'document'
+  ) => {
+    const picked = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (picked.length === 0) return;
+
     setUploading(true);
     setSubmitError(null);
     try {
-      const res = await uploadFile(file);
-      setFileUrl(res.fileUrl);
-      setFileName(res.fileName);
+      const uploadedList: SubmissionAttachment[] = [];
+      for (const file of picked) {
+        const res = await uploadFile(file);
+        const inferredKind: 'photo' | 'document' =
+          forcedKind ??
+          (res.kind === 'photo' || file.type.startsWith('image/') ? 'photo' : 'document');
+        uploadedList.push({
+          fileUrl: res.fileUrl,
+          fileName: res.fileName,
+          mimeType: res.mimeType ?? file.type ?? null,
+          kind: inferredKind,
+        });
+      }
+      setAttachments((prev) => [...prev, ...uploadedList]);
     } catch (err: any) {
       setSubmitError(err.message || 'Gagal mengunggah file.');
     } finally {
       setUploading(false);
     }
+  };
+
+  const removePendingAttachment = (index: number) => {
+    setAttachments((prev) => prev.filter((_, idx) => idx !== index));
   };
 
   const handleSubmitAssignment = async (e: React.FormEvent) => {
@@ -148,8 +214,9 @@ export const StudentTasks: React.FC<{
       await apiRequest(`/api/student/assignments/${selected.id}/submit`, {
         method: 'POST',
         body: JSON.stringify({
-          fileUrl,
-          fileName,
+          attachments,
+          fileUrl: attachments[0]?.fileUrl ?? null,
+          fileName: attachments[0]?.fileName ?? null,
           driveLink: driveLink.trim() || null,
           textAnswer: textAnswer.trim() || null,
         }),
@@ -158,6 +225,7 @@ export const StudentTasks: React.FC<{
         `/api/student/assignments/${selected.id}`
       );
       setSelected(refreshed.assignment);
+      setAttachments(getEffectiveAttachments(refreshed.assignment.submission));
       setSubmitOpen(false);
       await loadData();
     } catch (err: any) {
@@ -583,16 +651,49 @@ export const StudentTasks: React.FC<{
                 </p>
 
                 {selected.attachmentUrl && (
-                  <a
-                    href={selected.attachmentUrl}
-                    download={selected.attachmentName || 'materi-tugas'}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mt-3 inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/60 dark:bg-sky-950/30 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-100"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Unduh Lampiran Guru: {selected.attachmentName || 'Lampiran'}</span>
-                  </a>
+                  <div className="mt-3 rounded-xl border border-sky-200 dark:border-sky-800/80 bg-sky-50/50 dark:bg-sky-950/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="h-9 w-9 rounded-lg bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0">
+                        <FileText className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                          {selected.attachmentName || 'Materi / Soal Tugas'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {getFileTypeLabel(selected.attachmentName, null)}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewMaterial({
+                            url: selected.attachmentUrl!,
+                            name: selected.attachmentName || 'Materi / Soal Tugas',
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Buka Materi / Soal</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadAuthenticatedFile(
+                            selected.attachmentUrl!,
+                            selected.attachmentName || 'materi-tugas'
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-white dark:bg-slate-900 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Unduh</span>
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
 
@@ -674,64 +775,140 @@ export const StudentTasks: React.FC<{
                   )}
                 </div>
 
-                {selected.submission && isAlreadySubmitted(selected.workStatus) && (
-                  <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 space-y-2 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-slate-700 dark:text-slate-200">
-                        Bukti Pengumpulan Terakhir (Versi {selected.submission.version})
-                      </span>
-                      <span className="font-mono-num text-slate-500">
-                        {formatIndonesianDateTime(selected.submission.submittedAt)}
-                      </span>
-                    </div>
-                    {selected.submission.fileUrl && (
-                      <a
-                        href={selected.submission.fileUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 text-sky-600 hover:underline font-medium"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        <span>{selected.submission.fileName || 'File Terlampir'}</span>
-                      </a>
-                    )}
-                    {selected.submission.driveLink && (
-                      <div>
-                        <a
-                          href={selected.submission.driveLink}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-sky-600 hover:underline break-all"
-                        >
-                          <span>{selected.submission.driveLink}</span>
-                          <ExternalLink className="h-3 w-3 shrink-0" />
-                        </a>
-                      </div>
-                    )}
-                    {selected.submission.textAnswer && (
-                      <p className="text-slate-600 dark:text-slate-300 whitespace-pre-wrap pt-1">
-                        {selected.submission.textAnswer}
-                      </p>
-                    )}
+                {selected.submission && isAlreadySubmitted(selected.workStatus) && (() => {
+                  const submittedAtts = getEffectiveAttachments(selected.submission);
+                  const photoAtts = submittedAtts.filter(isPhotoAttachment);
+                  const docAtts = submittedAtts.filter((att) => !isPhotoAttachment(att));
 
-                    {selected.submission.history.length > 1 && (
-                      <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
-                        <div className="inline-flex items-center gap-1 text-slate-500 mb-1">
-                          <History className="h-3.5 w-3.5" />
-                          <span>Riwayat versi:</span>
-                        </div>
-                        <div className="space-y-0.5 font-mono-num text-slate-500">
-                          {selected.submission.history.map((h) => (
-                            <div key={h.version}>
-                              v{h.version} · {formatIndonesianDateTime(h.submittedAt)}{' '}
-                              {h.isLate ? '(Terlambat)' : '(Tepat waktu)'}
-                            </div>
-                          ))}
-                        </div>
+                  return (
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 space-y-3 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          Bukti Pengumpulan Terakhir (Versi {selected.submission.version})
+                        </span>
+                        <span className="font-mono-num text-slate-500">
+                          {formatIndonesianDateTime(selected.submission.submittedAt)}
+                        </span>
                       </div>
-                    )}
-                  </div>
-                )}
+
+                      {photoAtts.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                            Foto Hasil Pekerjaan ({photoAtts.length} foto)
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                            {photoAtts.map((att, idx) => (
+                              <button
+                                key={`${att.fileUrl}-${idx}`}
+                                type="button"
+                                onClick={() => setPreviewPhoto(att)}
+                                className="group relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-left cursor-pointer"
+                              >
+                                <AuthImage
+                                  src={att.fileUrl}
+                                  alt={att.fileName}
+                                  className="h-28 w-full object-cover group-hover:opacity-90 transition-opacity"
+                                />
+                                <div className="px-2 py-1 text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                                  {att.fileName}
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {docAtts.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                            Dokumen Terlampir ({docAtts.length})
+                          </div>
+                          <div className="space-y-1.5">
+                            {docAtts.map((att, idx) => (
+                              <div
+                                key={`${att.fileUrl}-${idx}`}
+                                className="flex items-center justify-between gap-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 py-2"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <FileText className="h-3.5 w-3.5 text-sky-600 shrink-0" />
+                                  <div className="min-w-0">
+                                    <div className="truncate font-medium text-slate-700 dark:text-slate-200">
+                                      {att.fileName}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                      {getFileTypeLabel(att.fileName, att.mimeType)}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-3 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPreviewMaterial({
+                                        url: att.fileUrl,
+                                        name: att.fileName,
+                                        mimeType: att.mimeType,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 hover:underline font-semibold cursor-pointer"
+                                  >
+                                    <Eye className="h-3 w-3" />
+                                    <span>Buka</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => downloadAuthenticatedFile(att.fileUrl, att.fileName)}
+                                    className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:underline font-semibold cursor-pointer"
+                                  >
+                                    <Download className="h-3 w-3" />
+                                    <span>Unduh</span>
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {selected.submission.driveLink && (
+                        <div>
+                          <a
+                            href={selected.submission.driveLink}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-sky-600 hover:underline break-all"
+                          >
+                            <span>{selected.submission.driveLink}</span>
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </a>
+                        </div>
+                      )}
+
+                      {selected.submission.textAnswer && (
+                        <p className="text-slate-600 dark:text-slate-300 whitespace-pre-wrap pt-1">
+                          {selected.submission.textAnswer}
+                        </p>
+                      )}
+
+                      {selected.submission.history.length > 1 && (
+                        <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
+                          <div className="inline-flex items-center gap-1 text-slate-500 mb-1">
+                            <History className="h-3.5 w-3.5" />
+                            <span>Riwayat versi:</span>
+                          </div>
+                          <div className="space-y-0.5 font-mono-num text-slate-500">
+                            {selected.submission.history.map((h) => (
+                              <div key={h.version}>
+                                v{h.version} · {formatIndonesianDateTime(h.submittedAt)}{' '}
+                                {h.isLate ? '(Terlambat)' : '(Tepat waktu)'}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Submission Form */}
                 {submitOpen && (
@@ -740,56 +917,181 @@ export const StudentTasks: React.FC<{
                     className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/40 dark:bg-slate-800/50 p-4 space-y-4"
                   >
                     {submitError && (
-                      <div className="rounded-lg bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-700">
+                      <div className="rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-2.5 text-xs text-rose-700 dark:text-rose-200">
                         {submitError}
                       </div>
                     )}
 
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                        1. Unggah File dari Perangkat (PDF, Word, Gambar)
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                        1. Unggah Foto Pekerjaan atau Dokumen
                       </label>
-                      <div className="flex flex-wrap items-center gap-3">
-                        <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-sky-50">
-                          <FileUp className="h-4 w-4 text-sky-600" />
-                          <span>{uploading ? 'Mengunggah...' : 'Pilih File Tugas'}</span>
-                          <input type="file" onChange={handleFileUpload} className="hidden" />
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-2.5">
+                        Anda dapat memfoto hasil pekerjaan di buku tulis secara langsung, memilih beberapa foto dari galeri, atau mengunggah dokumen PDF/Word.
+                      </p>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <label className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer transition-colors">
+                          <Camera className="h-4 w-4 shrink-0" />
+                          <span>{uploading ? 'Mengunggah...' : 'Ambil Foto (Kamera)'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            capture="environment"
+                            disabled={uploading}
+                            onChange={(e) => handleFilesSelected(e, 'photo')}
+                            className="hidden"
+                          />
                         </label>
-                        {fileName && (
-                          <span className="text-xs font-medium text-sky-700 dark:text-sky-300">
-                            Siap dikirim: {fileName}
-                          </span>
-                        )}
+
+                        <label className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-sky-200 dark:border-slate-700 text-sky-700 dark:text-sky-300 text-xs font-semibold cursor-pointer hover:bg-sky-50 dark:hover:bg-slate-800 transition-colors">
+                          <ImagePlus className="h-4 w-4 shrink-0" />
+                          <span>{uploading ? 'Mengunggah...' : 'Foto dari Galeri'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            disabled={uploading}
+                            onChange={(e) => handleFilesSelected(e, 'photo')}
+                            className="hidden"
+                          />
+                        </label>
+
+                        <label className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
+                          <FileUp className="h-4 w-4 text-sky-600 shrink-0" />
+                          <span>{uploading ? 'Mengunggah...' : 'Dokumen (PDF/Word)'}</span>
+                          <input
+                            type="file"
+                            accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                            multiple
+                            disabled={uploading}
+                            onChange={(e) => handleFilesSelected(e, 'document')}
+                            className="hidden"
+                          />
+                        </label>
                       </div>
+
+                      {attachments.length > 0 && (
+                        <div className="mt-3 space-y-2.5">
+                          <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                            Lampiran Siap Dikirim ({attachments.length} file)
+                          </div>
+
+                          {/* Photo Previews */}
+                          {attachments.some(isPhotoAttachment) && (
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                              {attachments.map((att, idx) =>
+                                isPhotoAttachment(att) ? (
+                                  <div
+                                    key={`${att.fileUrl}-${idx}`}
+                                    className="relative rounded-xl overflow-hidden border border-sky-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewPhoto(att)}
+                                      className="block w-full text-left cursor-pointer"
+                                    >
+                                      <AuthImage
+                                        src={att.fileUrl}
+                                        alt={att.fileName}
+                                        className="h-24 w-full object-cover"
+                                      />
+                                    </button>
+                                    <div className="px-2 py-1 flex items-center justify-between gap-1">
+                                      <span className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                                        {att.fileName}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => removePendingAttachment(idx)}
+                                        aria-label="Hapus foto"
+                                        className="p-1 text-rose-500 hover:text-rose-700 shrink-0 cursor-pointer"
+                                      >
+                                        <X className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : null
+                              )}
+                            </div>
+                          )}
+
+                          {/* Document Rows */}
+                          {attachments.map((att, idx) =>
+                            !isPhotoAttachment(att) ? (
+                              <div
+                                key={`${att.fileUrl}-${idx}`}
+                                className="flex items-center justify-between gap-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <FileText className="h-4 w-4 text-sky-600 shrink-0" />
+                                  <div className="min-w-0">
+                                    <div className="truncate font-medium text-slate-700 dark:text-slate-200">
+                                      {att.fileName}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                      {getFileTypeLabel(att.fileName, att.mimeType)}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPreviewMaterial({
+                                        url: att.fileUrl,
+                                        name: att.fileName,
+                                        mimeType: att.mimeType,
+                                      })
+                                    }
+                                    className="px-2 py-1 text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                                  >
+                                    Lihat
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => removePendingAttachment(idx)}
+                                    aria-label="Hapus dokumen"
+                                    className="p-1 text-rose-500 hover:text-rose-700 shrink-0 cursor-pointer"
+                                  >
+                                    <X className="h-4 w-4" />
+                                  </button>
+                                </div>
+                              </div>
+                            ) : null
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div>
                       <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        2. Tautan Google Drive (Opsional)
+                        2. Tautan Eksternal / Google Drive (Opsional)
                       </label>
                       <input
                         type="url"
                         value={driveLink}
                         onChange={(e) => setDriveLink(e.target.value)}
-                        placeholder="https://drive.google.com/file/d/..."
+                        placeholder="Kosongkan jika sudah mengunggah foto/file di atas"
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                      />
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        Disarankan mengunggah foto atau dokumen PDF/Word langsung di bagian 1 agar guru dapat langsung membukanya tanpa kendala izin akses.
+                      </p>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        3. Jawaban Tertulis / Catatan Pengumpulan (Opsional)
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={textAnswer}
+                        onChange={(e) => setTextAnswer(e.target.value)}
+                        placeholder="Ketik jawaban atau catatan untuk guru di sini jika diperlukan..."
                         className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                       />
                     </div>
-
-                    {selected.allowedFormats.includes('text') && (
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                          3. Jawaban Tertulis / Catatan Pengumpulan
-                        </label>
-                        <textarea
-                          rows={4}
-                          value={textAnswer}
-                          onChange={(e) => setTextAnswer(e.target.value)}
-                          placeholder="Ketik jawaban Anda di sini jika diperlukan..."
-                          className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-                        />
-                      </div>
-                    )}
 
                     <div className="flex justify-end gap-2">
                       <button
@@ -1038,6 +1340,51 @@ export const StudentTasks: React.FC<{
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* Teacher Material / Student Document Preview Modal */}
+      <FilePreviewModal
+        file={previewMaterial}
+        subtitle="Pratinjau Lampiran Tugas"
+        onClose={() => setPreviewMaterial(null)}
+      />
+
+      {/* Fullscreen Photo Preview Lightbox */}
+      {previewPhoto && (
+        <div
+          className="fixed inset-0 z-[70] bg-slate-950/85 backdrop-blur-xs flex flex-col items-center justify-center p-4"
+          onClick={() => setPreviewPhoto(null)}
+        >
+          <div
+            className="w-full max-w-3xl flex items-center justify-between text-white mb-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="text-sm font-medium truncate">{previewPhoto.fileName}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => downloadAuthenticatedFile(previewPhoto.fileUrl, previewPhoto.fileName)}
+                className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Unduh Foto</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewPhoto(null)}
+                className="p-2 rounded-xl bg-white/15 hover:bg-white/25 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+          <AuthImage
+            src={previewPhoto.fileUrl}
+            alt={previewPhoto.fileName}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[82vh] max-w-full object-contain rounded-xl shadow-2xl"
+          />
         </div>
       )}
     </div>

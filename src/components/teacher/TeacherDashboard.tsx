@@ -48,6 +48,12 @@ interface TeacherDashboardData {
     reviewedCount: number;
     percentage: number;
   }[];
+  subjectProgress?: {
+    subjectName: string;
+    totalSlots: number;
+    submittedSlots: number;
+    percentage: number;
+  }[];
   recentActivities: {
     id: string;
     studentName: string;
@@ -219,6 +225,50 @@ export const TeacherDashboard: React.FC<{
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Progress Monitoring & Recent Assignments */}
         <div className="lg:col-span-7 space-y-6">
+          {/* Subject Completion Percentages (without bar/pie charts) */}
+          {data.subjectProgress && data.subjectProgress.length > 0 && (
+            <section className="bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-800 rounded-2xl p-5 sm:p-6">
+              <div className="flex items-center justify-between gap-4 mb-4">
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    Perkembangan Penyelesaian per Mata Pelajaran
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Persentase penyelesaian tugas siswa berdasarkan mata pelajaran
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('analytics')}
+                  className="text-xs font-semibold text-sky-600 dark:text-sky-400 hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <span>Rekapitulasi</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {data.subjectProgress.map((sub) => (
+                  <div
+                    key={sub.subjectName}
+                    className="rounded-xl border border-sky-100 dark:border-slate-800 bg-sky-50/40 dark:bg-slate-800/40 p-4 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        {sub.subjectName}
+                      </div>
+                      <div className="text-xs font-mono-num text-slate-500 dark:text-slate-400 mt-0.5">
+                        {sub.submittedSlots} dari {sub.totalSlots} pengumpulan
+                      </div>
+                    </div>
+                    <div className="font-mono-num text-xl font-bold text-sky-700 dark:text-sky-300 shrink-0">
+                      {sub.percentage}%
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           <section className="bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-800 rounded-2xl p-5 sm:p-6">
             <div className="flex items-center justify-between gap-4 mb-4">
               <div>
@@ -246,7 +296,7 @@ export const TeacherDashboard: React.FC<{
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {data.progressList.map((item) => (
-                  <div key={item.id} className="py-3.5 first:pt-0 last:pb-0">
+                  <div key={item.id} className="py-3 first:pt-0 last:pb-0">
                     <div className="flex items-baseline justify-between gap-4">
                       <div className="min-w-0">
                         <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
@@ -264,12 +314,6 @@ export const TeacherDashboard: React.FC<{
                           {item.submittedCount} dari {item.totalStudents} siswa
                         </div>
                       </div>
-                    </div>
-                    <div className="mt-2 h-2 w-full rounded-full bg-sky-100 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-sky-600 transition-all duration-300"
-                        style={{ width: `${item.percentage}%` }}
-                      />
                     </div>
                   </div>
                 ))}

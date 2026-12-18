@@ -24,7 +24,7 @@ function MainApp() {
     return (
       <div className="min-h-screen bg-[#F5FAFF] dark:bg-slate-950 flex items-center justify-center">
         <div className="text-sm font-medium text-slate-600 dark:text-slate-300">
-          Memuat Tugas Sekolahku...
+          Memuat Tugas Akademikku...
         </div>
       </div>
     );

@@ -59,6 +59,9 @@ const ALLOWED_EXTENSIONS = new Set([
   '.jpg',
   '.jpeg',
   '.webp',
+  '.gif',
+  '.heic',
+  '.heif',
   '.txt',
   '.ppt',
   '.pptx',
@@ -72,15 +75,194 @@ const INLINE_SAFE_MIME_BY_EXT: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.txt': 'text/plain; charset=utf-8',
 };
+
+const DOCUMENT_MIME_BY_EXT: Record<string, string> = {
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+};
+
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.heic', '.heif']);
+
+function isImageFileRef(fileName?: string | null, fileUrl?: string | null, mimeType?: string | null): boolean {
+  if (mimeType && mimeType.toLowerCase().startsWith('image/')) return true;
+  const candidate = `${fileName || ''} ${fileUrl || ''}`.toLowerCase();
+  return /\.(png|jpe?g|webp|gif|heic|heif)(\?|$|\s)/.test(candidate);
+}
+
+function isSafeAttachmentUrl(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  if (url.startsWith('/api/files/')) return !url.includes('..');
+  return isSafeHttpUrl(url);
+}
+
+function normalizeAttachments(
+  rawAttachments: unknown,
+  fallbackFileUrl?: string | null,
+  fallbackFileName?: string | null
+) {
+  const list: { fileUrl: string; fileName: string; mimeType?: string | null; kind?: 'photo' | 'document' }[] = [];
+  if (Array.isArray(rawAttachments)) {
+    for (const item of rawAttachments) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const fUrl = typeof rec.fileUrl === 'string' ? rec.fileUrl.trim() : '';
+      const fName = typeof rec.fileName === 'string' ? rec.fileName.trim() : '';
+      if (!fUrl || !isSafeAttachmentUrl(fUrl)) continue;
+      const mimeType = typeof rec.mimeType === 'string' ? rec.mimeType : null;
+      const kind: 'photo' | 'document' =
+        rec.kind === 'photo' || rec.kind === 'document'
+          ? rec.kind
+          : isImageFileRef(fName, fUrl, mimeType)
+            ? 'photo'
+            : 'document';
+      list.push({
+        fileUrl: fUrl,
+        fileName: fName || 'Lampiran Tugas',
+        mimeType,
+        kind,
+      });
+    }
+  }
+  if (list.length === 0 && fallbackFileUrl && isSafeAttachmentUrl(fallbackFileUrl)) {
+    const kind: 'photo' | 'document' = isImageFileRef(fallbackFileName, fallbackFileUrl, null)
+      ? 'photo'
+      : 'document';
+    list.push({
+      fileUrl: fallbackFileUrl,
+      fileName: fallbackFileName || 'Lampiran Tugas',
+      mimeType: null,
+      kind,
+    });
+  }
+  return list;
+}
+
+function extractSubmissionAttachments(
+  history: unknown,
+  fallbackFileUrl?: string | null,
+  fallbackFileName?: string | null
+) {
+  const historyArr = Array.isArray(history) ? history : [];
+  const latestEntry = historyArr.length > 0 ? historyArr[historyArr.length - 1] : null;
+  const rawAtts =
+    latestEntry &&
+    typeof latestEntry === 'object' &&
+    Array.isArray((latestEntry as Record<string, unknown>).attachments)
+      ? (latestEntry as Record<string, unknown>).attachments
+      : [];
+  return normalizeAttachments(rawAtts, fallbackFileUrl, fallbackFileName);
+}
+
+function submissionContainsFileUrl(
+  fileUrlField: string | null | undefined,
+  history: unknown,
+  targetFileUrl: string
+): boolean {
+  if (fileUrlField === targetFileUrl) return true;
+  if (!Array.isArray(history)) return false;
+  for (const entry of history) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    if (rec.fileUrl === targetFileUrl) return true;
+    if (Array.isArray(rec.attachments)) {
+      for (const att of rec.attachments) {
+        if (att && typeof att === 'object' && (att as Record<string, unknown>).fileUrl === targetFileUrl) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+async function canUserAccessFile(
+  user: AuthenticatedUser,
+  fileUrl: string,
+  uploadedBy: number | null
+): Promise<boolean> {
+  if (user.role === 'admin') return true;
+  if (uploadedBy !== null && uploadedBy === user.id) return true;
+
+  // 1. Check assignment attachment access (teacher owns it OR student is in a targeted published class)
+  const matchedAssignments = await db
+    .select({
+      id: assignments.id,
+      teacherId: assignments.teacherId,
+      status: assignments.status,
+    })
+    .from(assignments)
+    .where(eq(assignments.attachmentUrl, fileUrl));
+
+  if (matchedAssignments.length > 0) {
+    if (user.role === 'teacher') {
+      if (matchedAssignments.some((a) => a.teacherId === user.id)) return true;
+    } else if (user.role === 'student') {
+      const publishedIds = matchedAssignments
+        .filter((a) => a.status === 'published')
+        .map((a) => a.id);
+      if (publishedIds.length > 0) {
+        const myClasses = await db
+          .select({ classId: classMembers.classId })
+          .from(classMembers)
+          .where(eq(classMembers.studentId, user.id));
+        const myClassIds = myClasses.map((c) => c.classId);
+        if (myClassIds.length > 0) {
+          const recMatch = await db
+            .select({ id: assignmentRecipients.id })
+            .from(assignmentRecipients)
+            .where(
+              and(
+                inArray(assignmentRecipients.assignmentId, publishedIds),
+                inArray(assignmentRecipients.classId, myClassIds)
+              )
+            )
+            .limit(1);
+          if (recMatch.length > 0) return true;
+        }
+      }
+    }
+  }
+
+  // 2. Check submission attachment access (student owns submission OR teacher owns the assignment)
+  if (user.role === 'student') {
+    const mySubs = await db
+      .select({ fileUrl: submissions.fileUrl, history: submissions.history })
+      .from(submissions)
+      .where(eq(submissions.studentId, user.id));
+    if (mySubs.some((s) => submissionContainsFileUrl(s.fileUrl, s.history, fileUrl))) {
+      return true;
+    }
+  } else if (user.role === 'teacher') {
+    const teacherSubs = await db
+      .select({ fileUrl: submissions.fileUrl, history: submissions.history })
+      .from(submissions)
+      .innerJoin(assignments, eq(submissions.assignmentId, assignments.id))
+      .where(eq(assignments.teacherId, user.id));
+    if (teacherSubs.some((s) => submissionContainsFileUrl(s.fileUrl, s.history, fileUrl))) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname || '').toLowerCase();
-    if (!ALLOWED_EXTENSIONS.has(ext)) {
-      return cb(new Error('Format file tidak didukung. Gunakan PDF, Word, gambar, atau teks.'));
+    const isImageMime = Boolean(file.mimetype && file.mimetype.toLowerCase().startsWith('image/'));
+    if (!ALLOWED_EXTENSIONS.has(ext) && !isImageMime) {
+      return cb(new Error('Format file tidak didukung. Gunakan foto/gambar, PDF, Word, atau teks.'));
     }
     cb(null, true);
   },
@@ -160,7 +342,7 @@ export function createExpressApp() {
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       ok: true,
-      service: 'Tugas Sekolahku',
+      service: 'Tugas Akademikku',
       databaseConfigured: isDatabaseConfigured(),
     });
   });
@@ -651,13 +833,35 @@ export function createExpressApp() {
           return res.status(400).json({ error: 'Tidak ada file yang dipilih.' });
         }
         try {
-          const ext = path.extname(req.file.originalname || '').toLowerCase();
-          const safeExt = ALLOWED_EXTENSIONS.has(ext) ? ext : '.bin';
+          const rawExt = path.extname(req.file.originalname || '').toLowerCase();
+          const rawMime = (req.file.mimetype || '').toLowerCase();
+          let safeExt = ALLOWED_EXTENSIONS.has(rawExt) ? rawExt : '.bin';
+          if (safeExt === '.bin') {
+            if (rawMime.startsWith('image/')) {
+              if (rawMime.includes('png')) safeExt = '.png';
+              else if (rawMime.includes('webp')) safeExt = '.webp';
+              else if (rawMime.includes('gif')) safeExt = '.gif';
+              else safeExt = '.jpg';
+            } else if (rawMime === 'application/pdf') {
+              safeExt = '.pdf';
+            } else if (rawMime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+              safeExt = '.docx';
+            } else if (rawMime === 'application/msword') {
+              safeExt = '.doc';
+            } else if (rawMime.startsWith('text/plain')) {
+              safeExt = '.txt';
+            }
+          }
           const generatedFilename = `${crypto.randomUUID()}${safeExt}`;
           const mimeType =
             INLINE_SAFE_MIME_BY_EXT[safeExt] ||
+            DOCUMENT_MIME_BY_EXT[safeExt] ||
             req.file.mimetype ||
             'application/octet-stream';
+          const kind: 'photo' | 'document' =
+            IMAGE_EXTENSIONS.has(safeExt) || mimeType.toLowerCase().startsWith('image/')
+              ? 'photo'
+              : 'document';
 
           await db.insert(uploadedFiles).values({
             filename: generatedFilename,
@@ -679,7 +883,9 @@ export function createExpressApp() {
 
           res.json({
             fileUrl: `/api/files/${generatedFilename}`,
-            fileName: req.file.originalname,
+            fileName: req.file.originalname || generatedFilename,
+            mimeType,
+            kind,
           });
         } catch (saveErr) {
           console.error('Upload save failed:', saveErr);
@@ -689,24 +895,17 @@ export function createExpressApp() {
     }
   );
 
-  // Safe file serving with path traversal confinement & Postgres fallback
-  app.get('/api/files/:filename', async (req: Request, res: Response) => {
+  // Authenticated, role-scoped file serving with PostgreSQL persistence & path confinement
+  app.get('/api/files/:filename', requireAuth, async (req: AuthRequest, res: Response) => {
     const filename = path.basename(req.params.filename || '');
     if (!filename || filename.includes('..') || !/^[a-zA-Z0-9._-]+$/.test(filename)) {
       return res.status(400).json({ error: 'Nama file tidak valid.' });
     }
 
+    const forceDownload = req.query.download === '1' || req.query.download === 'true';
     const ext = path.extname(filename).toLowerCase();
     const inlineMime = INLINE_SAFE_MIME_BY_EXT[ext];
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-
-    const resolved = path.resolve(uploadsDir, filename);
-    if (resolved.startsWith(uploadsDir + path.sep) && fs.existsSync(resolved)) {
-      if (!inlineMime) {
-        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-      }
-      return res.sendFile(resolved);
-    }
+    const fileUrl = `/api/files/${filename}`;
 
     try {
       await ensureSeeded();
@@ -716,18 +915,40 @@ export function createExpressApp() {
         .where(eq(uploadedFiles.filename, filename))
         .limit(1);
 
-      if (!rows.length) {
+      const record = rows[0] ?? null;
+      const resolved = path.resolve(uploadsDir, filename);
+      const hasLocalFile = resolved.startsWith(uploadsDir + path.sep) && fs.existsSync(resolved);
+
+      if (!record && !hasLocalFile) {
         return res.status(404).json({ error: 'File tidak ditemukan.' });
       }
-      const record = rows[0];
-      const buffer = Buffer.from(record.dataBase64, 'base64');
-      res.setHeader('Content-Type', inlineMime || record.mimeType || 'application/octet-stream');
-      const safeOriginalName = path.basename(record.originalName).replace(/["\r\n]/g, '_');
+
+      const allowed = await canUserAccessFile(req.authUser!, fileUrl, record?.uploadedBy ?? null);
+      if (!allowed) {
+        return res.status(403).json({ error: 'Anda tidak memiliki izin untuk mengakses file ini.' });
+      }
+
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+
+      const resolvedMime =
+        inlineMime || DOCUMENT_MIME_BY_EXT[ext] || record?.mimeType || 'application/octet-stream';
+      const safeOriginalName = path
+        .basename(record?.originalName || filename)
+        .replace(/["\r\n]/g, '_');
+
+      res.setHeader('Content-Type', resolvedMime);
       res.setHeader(
         'Content-Disposition',
-        `${inlineMime ? 'inline' : 'attachment'}; filename="${safeOriginalName}"`
+        `${inlineMime && !forceDownload ? 'inline' : 'attachment'}; filename="${safeOriginalName}"`
       );
-      return res.send(buffer);
+
+      if (record) {
+        const buffer = Buffer.from(record.dataBase64, 'base64');
+        return res.send(buffer);
+      }
+
+      return res.sendFile(resolved);
     } catch (error) {
       console.error('Load uploaded file failed:', error);
       return res.status(500).json({ error: 'Gagal memuat file.' });
@@ -813,6 +1034,7 @@ export function createExpressApp() {
           },
           recentAssignments: [],
           progressList: [],
+          subjectProgress: [],
           recentActivities: [],
           upcomingDeadlines: [],
         });
@@ -880,6 +1102,8 @@ export function createExpressApp() {
       }
 
       const publishedAssignments = teacherAssignments.filter((a) => a.status === 'published');
+      const subjectAgg = new Map<string, { subjectName: string; totalSlots: number; submittedSlots: number }>();
+
       const progressList = publishedAssignments.map((a) => {
         const rec = recipientsByAssignment.get(a.id);
         const totalStudents = rec?.studentIds.size ?? 0;
@@ -892,6 +1116,13 @@ export function createExpressApp() {
         totalSubmittedSlots += submittedSubs.length;
         totalLateSlots += lateSubs.length;
         totalReviewedSlots += reviewedSubs.length;
+
+        if (!subjectAgg.has(a.subjectName)) {
+          subjectAgg.set(a.subjectName, { subjectName: a.subjectName, totalSlots: 0, submittedSlots: 0 });
+        }
+        const sa = subjectAgg.get(a.subjectName)!;
+        sa.totalSlots += totalStudents;
+        sa.submittedSlots += submittedSubs.length;
 
         const pct = totalStudents > 0 ? Math.round((submittedSubs.length / totalStudents) * 100) : 0;
 
@@ -909,6 +1140,11 @@ export function createExpressApp() {
           percentage: pct,
         };
       });
+
+      const subjectProgress = Array.from(subjectAgg.values()).map((s) => ({
+        ...s,
+        percentage: s.totalSlots > 0 ? Math.round((s.submittedSlots / s.totalSlots) * 100) : 0,
+      }));
 
       const titleByAssignment = new Map(teacherAssignments.map((a) => [a.id, a]));
       const recentActivities: {
@@ -936,6 +1172,14 @@ export function createExpressApp() {
         });
       }
 
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const upcomingSorted = publishedAssignments
+        .filter((a) => a.dueDate >= todayStr)
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+      const fallbackDeadlines = publishedAssignments
+        .slice()
+        .sort((a, b) => b.dueDate.localeCompare(a.dueDate));
+
       res.json({
         stats: {
           totalAssignments: teacherAssignments.length,
@@ -950,11 +1194,9 @@ export function createExpressApp() {
           classNames: Array.from(recipientsByAssignment.get(a.id)?.classNames ?? []),
         })),
         progressList,
+        subjectProgress,
         recentActivities,
-        upcomingDeadlines: publishedAssignments
-          .slice()
-          .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
-          .slice(0, 6),
+        upcomingDeadlines: (upcomingSorted.length > 0 ? upcomingSorted : fallbackDeadlines).slice(0, 8),
       });
     } catch (error) {
       console.error('Teacher dashboard failed:', error);
@@ -1355,7 +1597,15 @@ export function createExpressApp() {
         ? await db.select().from(submissionFeedback).where(inArray(submissionFeedback.submissionId, subIds))
         : [];
 
-      const subMap = new Map(subs.map((s) => [s.studentId, s]));
+      const subMap = new Map(
+        subs.map((s) => [
+          s.studentId,
+          {
+            ...s,
+            attachments: extractSubmissionAttachments(s.history, s.fileUrl, s.fileName),
+          },
+        ])
+      );
       const fbMap = new Map(feedbacks.map((f) => [f.submissionId, f]));
 
       const seenStudent = new Set<number>();
@@ -1478,6 +1728,7 @@ export function createExpressApp() {
         const fb = fbMap.get(s.id) ?? null;
         return {
           ...s,
+          attachments: extractSubmissionAttachments(s.history, s.fileUrl, s.fileName),
           assignmentTitle: a.title,
           subjectId: a.subjectId,
           subjectName: a.subjectName,
@@ -1877,7 +2128,13 @@ export function createExpressApp() {
     const schedMap = new Map(mySchedules.map((w) => [w.assignmentId, w]));
 
     return rows.map((a) => {
-      const sub = subMap.get(a.id) ?? null;
+      const rawSub = subMap.get(a.id) ?? null;
+      const sub = rawSub
+        ? {
+            ...rawSub,
+            attachments: extractSubmissionAttachments(rawSub.history, rawSub.fileUrl, rawSub.fileName),
+          }
+        : null;
       const fb = sub ? fbMap.get(sub.id) ?? null : null;
       const sched = schedMap.get(a.id) ?? null;
       const classNames = Array.from(
@@ -2020,7 +2277,7 @@ export function createExpressApp() {
     try {
       const student = req.authUser!;
       const assignmentId = Number(req.params.id);
-      const { fileUrl, fileName, driveLink, textAnswer } = req.body ?? {};
+      const { fileUrl, fileName, attachments: rawAttachments, driveLink, textAnswer } = req.body ?? {};
 
       const list = await getStudentAssignmentsList(student.id);
       const target = list.find((a) => a.id === assignmentId);
@@ -2028,14 +2285,58 @@ export function createExpressApp() {
         return res.status(404).json({ error: 'Tugas tidak ditemukan untuk kelas Anda.' });
       }
 
-      if (!fileUrl && !driveLink && (!textAnswer || !String(textAnswer).trim())) {
+      const normalizedAttachments = normalizeAttachments(rawAttachments, fileUrl, fileName);
+      const primaryFileUrl = normalizedAttachments[0]?.fileUrl ?? null;
+      const primaryFileName = normalizedAttachments[0]?.fileName ?? null;
+
+      if (
+        normalizedAttachments.length === 0 &&
+        !driveLink &&
+        (!textAnswer || !String(textAnswer).trim())
+      ) {
         return res.status(400).json({
-          error: 'Lampirkan file, tautan Google Drive, atau jawaban teks sebelum mengirim.',
+          error: 'Unggah minimal satu foto atau dokumen, tautan valid, atau jawaban teks sebelum mengirim.',
         });
       }
 
-      if (driveLink && !isSafeHttpUrl(driveLink)) {
-        return res.status(400).json({ error: 'Tautan Google Drive harus diawali http:// atau https://.' });
+      // Verify every /api/files/... attachment actually exists in persistent storage
+      const internalFilenames = normalizedAttachments
+        .map((att) => att.fileUrl)
+        .filter((u) => u.startsWith('/api/files/'))
+        .map((u) => path.basename(u.split('?')[0]));
+
+      if (internalFilenames.length > 0) {
+        const storedRows = await db
+          .select({ filename: uploadedFiles.filename })
+          .from(uploadedFiles)
+          .where(inArray(uploadedFiles.filename, internalFilenames));
+        const storedSet = new Set(storedRows.map((r) => r.filename));
+        const missing = internalFilenames.filter((fname) => {
+          if (storedSet.has(fname)) return false;
+          const resolved = path.resolve(uploadsDir, fname);
+          return !(resolved.startsWith(uploadsDir + path.sep) && fs.existsSync(resolved));
+        });
+        if (missing.length > 0) {
+          return res.status(400).json({
+            error: 'Sebagian file belum tersimpan di server. Silakan unggah ulang foto atau dokumen Anda sebelum mengirim.',
+          });
+        }
+      }
+
+      const trimmedDriveLink = typeof driveLink === 'string' ? driveLink.trim() : '';
+      if (trimmedDriveLink) {
+        if (!isSafeHttpUrl(trimmedDriveLink)) {
+          return res.status(400).json({ error: 'Tautan eksternal harus diawali http:// atau https://.' });
+        }
+        const isPlaceholderDrive =
+          /^https?:\/\/drive\.google\.com\/file\/d\/(demo-|amelia-|\.\.\.)/i.test(trimmedDriveLink) ||
+          (/drive\.google\.com\/file\/d\/([^/?#]+)/i.test(trimmedDriveLink) &&
+            (trimmedDriveLink.match(/drive\.google\.com\/file\/d\/([^/?#]+)/i)?.[1]?.length ?? 0) < 12);
+        if (isPlaceholderDrive) {
+          return res.status(400).json({
+            error: 'Tautan Google Drive tidak valid. Silakan unggah foto atau file PDF/Word langsung di form pengumpulan.',
+          });
+        }
       }
 
       const existing = target.submission;
@@ -2057,8 +2358,9 @@ export function createExpressApp() {
         {
           version: nextVersion,
           submittedAt: now.toISOString(),
-          fileUrl: fileUrl ?? existing?.fileUrl ?? null,
-          fileName: fileName ?? existing?.fileName ?? null,
+          fileUrl: primaryFileUrl,
+          fileName: primaryFileName,
+          attachments: normalizedAttachments,
           driveLink: driveLink ? driveLink.trim() : null,
           textAnswer: textAnswer ? String(textAnswer).trim() : null,
           isLate,
@@ -2071,8 +2373,8 @@ export function createExpressApp() {
           assignmentId,
           studentId: student.id,
           workStatus: nextStatus,
-          fileUrl: fileUrl || null,
-          fileName: fileName || null,
+          fileUrl: primaryFileUrl,
+          fileName: primaryFileName,
           driveLink: driveLink ? driveLink.trim() : null,
           textAnswer: textAnswer ? String(textAnswer).trim() : null,
           version: nextVersion,
@@ -2084,8 +2386,8 @@ export function createExpressApp() {
           target: [submissions.assignmentId, submissions.studentId],
           set: {
             workStatus: nextStatus,
-            fileUrl: fileUrl !== undefined ? fileUrl : existing?.fileUrl ?? null,
-            fileName: fileName !== undefined ? fileName : existing?.fileName ?? null,
+            fileUrl: primaryFileUrl,
+            fileName: primaryFileName,
             driveLink: driveLink ? driveLink.trim() : null,
             textAnswer: textAnswer ? String(textAnswer).trim() : null,
             version: nextVersion,
@@ -2117,7 +2419,7 @@ export function createExpressApp() {
         linkPath: '/submissions',
       });
 
-      res.json({ submission: saved });
+      res.json({ submission: { ...saved, attachments: normalizedAttachments } });
     } catch (error) {
       console.error('Submit assignment failed:', error);
       res.status(500).json({ error: 'Gagal mengirim pengumpulan tugas.' });
@@ -2847,10 +3149,10 @@ export function createExpressApp() {
         .values({
           userId: user.id,
           type: 'schedule_reminder',
-          title: 'Pengingat Tugas Sekolahku',
+          title: 'Pengingat Tugas Akademikku',
           message:
             user.role === 'admin'
-              ? 'Notifikasi aktif! Sistem pengingat Tugas Sekolahku berjalan normal.'
+              ? 'Notifikasi aktif! Sistem pengingat Tugas Akademikku berjalan normal.'
               : user.role === 'teacher'
                 ? 'Notifikasi aktif! Anda akan menerima pemberitahuan saat siswa mengumpulkan tugas.'
                 : 'Notifikasi aktif! Anda akan mendapat pengingat jadwal pengerjaan dan deadline tugas.',

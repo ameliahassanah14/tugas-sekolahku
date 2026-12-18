@@ -56,11 +56,19 @@ export interface ClassOption {
   academicYear: string;
 }
 
+export interface SubmissionAttachment {
+  fileUrl: string;
+  fileName: string;
+  mimeType?: string | null;
+  kind?: 'photo' | 'document';
+}
+
 export interface SubmissionHistoryItem {
   version: number;
   submittedAt: string;
   fileUrl?: string | null;
   fileName?: string | null;
+  attachments?: SubmissionAttachment[];
   driveLink?: string | null;
   textAnswer?: string | null;
   isLate?: boolean;
@@ -83,6 +91,7 @@ export interface SubmissionRecord {
   workStatus: WorkStatus;
   fileUrl: string | null;
   fileName: string | null;
+  attachments?: SubmissionAttachment[];
   driveLink: string | null;
   textAnswer: string | null;
   version: number;

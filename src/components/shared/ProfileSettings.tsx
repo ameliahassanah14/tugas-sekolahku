@@ -44,7 +44,7 @@ export const ProfileSettings: React.FC = () => {
     setNotifPerm(result);
     await updateProfile({ notifyBrowser: result === 'granted' });
     if (result === 'granted') {
-      new Notification('Tugas Sekolahku', {
+      new Notification('Tugas Akademikku', {
         body: 'Pengingat jadwal pengerjaan dan deadline kini aktif di browser Anda.',
       });
     }

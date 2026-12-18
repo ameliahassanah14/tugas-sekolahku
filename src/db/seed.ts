@@ -1,4 +1,4 @@
-import { and, count, eq, inArray } from 'drizzle-orm';
+import { and, count, eq, inArray, isNull } from 'drizzle-orm';
 import { createPool, db } from './index.ts';
 import {
   schools,
@@ -15,8 +15,14 @@ import {
   workSchedules,
   notes,
   notifications,
+  uploadedFiles,
 } from './schema.ts';
 import { hashPassword } from '../lib/auth-crypto.ts';
+import { buildEducationalPdfBuffer } from '../lib/sample-pdf.ts';
+import {
+  buildNotebookPhotoPngBuffer,
+  buildSampleDocxBuffer,
+} from '../lib/sample-submission-files.ts';
 
 let seedPromise: Promise<void> | null = null;
 
@@ -38,9 +44,7 @@ async function ensureSchemaTables(): Promise<void> {
     `SELECT to_regclass('public.schools') AS schools_tbl, to_regclass('public.uploaded_files') AS files_tbl`
   );
   const row = regCheck.rows[0];
-  if (row?.schools_tbl && row?.files_tbl) {
-    return;
-  }
+  if (row?.schools_tbl && row?.files_tbl) return;
 
   try {
     await pool.query(`
@@ -1241,12 +1245,21 @@ export async function ensureAmeliaDemoData(): Promise<void> {
     passwordHash: demoPass,
   });
 
-  // Skip inserting assignments if Amelia already has assignments
+  // Skip inserting base assignments if Amelia already has assignments,
+  // but still run additive sample files & late-December 2026 tasks migration
   const existingAmeliaCount = await db
     .select({ total: count() })
     .from(assignments)
     .where(eq(assignments.teacherId, amelia.id));
   if ((existingAmeliaCount[0]?.total ?? 0) > 0) {
+    await ensureSampleMaterialsAndLateDecTasks({
+      schoolId: school.id,
+      ameliaId: amelia.id,
+      kelasXI1Id: kelasXI1.id,
+      kelasXI2Id: kelasXI2.id,
+      subjInggrisId: subjInggris.id,
+      subjFisikaId: subjFisika.id,
+    });
     return;
   }
 
@@ -1616,5 +1629,704 @@ export async function ensureAmeliaDemoData(): Promise<void> {
       isRead: false,
     },
   ]);
+
+  await ensureSampleMaterialsAndLateDecTasks({
+    schoolId: school.id,
+    ameliaId: amelia.id,
+    kelasXI1Id: kelasXI1.id,
+    kelasXI2Id: kelasXI2.id,
+    subjInggrisId: subjInggris.id,
+    subjFisikaId: subjFisika.id,
+  });
 }
+
+async function ensureSampleMaterialsAndLateDecTasks(ctx: {
+  schoolId: number;
+  ameliaId: number;
+  kelasXI1Id: number;
+  kelasXI2Id: number;
+  subjInggrisId: number;
+  subjFisikaId: number;
+}): Promise<void> {
+  // 1. Seed educational sample PDF worksheets into uploaded_files (idempotent)
+  const samplePdfs = [
+    {
+      filename: 'contoh-matematika-persamaan-linear.pdf',
+      originalName: 'Soal_Latihan_Persamaan_Linear_Matematika.pdf',
+      buffer: buildEducationalPdfBuffer({
+        subject: 'Matematika Wajib',
+        title: 'Soal Latihan Persamaan Linear (SPLDV & SPLTV)',
+        subtitle: 'Materi Demonstrasi Tugas Akademikku - Kerjakan di buku tulis lalu foto atau unggah PDF',
+        sections: [
+          {
+            heading: 'A. Ringkasan Konsep',
+            paragraphs: [
+              'Sistem Persamaan Linear Dua Variabel (SPLDV) berbentuk ax + by = c dan dx + ey = f. Penyelesaian dapat dilakukan dengan metode substitusi, eliminasi, atau gabungan.',
+            ],
+          },
+          {
+            heading: 'B. Soal Latihan Mandiri',
+            paragraphs: [
+              '1. Tentukan himpunan penyelesaian dari 2x + 3y = 12 dan x - y = 1.',
+              '2. Harga 3 buku tulis dan 2 pensil adalah Rp19.000, sedangkan harga 2 buku tulis dan 5 pensil adalah Rp20.000. Hitung harga 1 buku tulis dan 1 pensil.',
+              '3. Keliling sebuah persegi panjang adalah 44 cm. Jika panjangnya 6 cm lebih panjang dari lebarnya, tentukan luas persegi panjang tersebut.',
+              '4. Diketahui x + y + z = 12, 2x - y + z = 9, dan x + 2y - z = 7. Tentukan nilai x, y, dan z!',
+              '5. Tuliskan langkah pengerjaan secara runtut di buku tulis Anda, lalu unggah foto hasil pekerjaan yang terang dan terbaca jelas.',
+            ],
+          },
+        ],
+      }),
+    },
+    {
+      filename: 'contoh-bahasa-indonesia-teks-eksposisi.pdf',
+      originalName: 'Tugas_Analisis_Teks_Eksposisi_Bahasa_Indonesia.pdf',
+      buffer: buildEducationalPdfBuffer({
+        subject: 'Bahasa Indonesia',
+        title: 'Tugas Analisis Struktur & Kaidah Teks Eksposisi',
+        subtitle: 'Materi Demonstrasi Tugas Akademikku - Baca teks bacaan singkat lalu jawab pertanyaan analisis',
+        sections: [
+          {
+            heading: 'A. Teks Bacaan: Bank Sampah Sekolah untuk Kebiasaan Hijau',
+            paragraphs: [
+              'Pengelolaan sampah plastik di lingkungan sekolah perlu dilakukan secara sistematis sejak dini. Melalui program bank sampah kelas, siswa tidak hanya belajar memilah limbah organik dan anorganik, tetapi juga memahami nilai ekonomi daur ulang.',
+              'Data kegiatan kebersihan sekolah menunjukkan bahwa pemilahan botol plastik dan kertas bekas dapat mengurangi volume sampah harian hingga 40 persen. Selain menjaga kebersihan ruang kelas, hasil pengelolaan dapat mendukung kegiatan OSIS.',
+              'Oleh karena itu, partisipasi aktif seluruh warga sekolah dalam memilah sampah merupakan langkah nyata membangun budaya peduli lingkungan yang berkelanjutan.',
+            ],
+          },
+          {
+            heading: 'B. Instruksi Tugas',
+            paragraphs: [
+              '1. Tentukan bagian Tesis, Rangkaian Argumen, dan Penegasan Ulang dari teks di atas.',
+              '2. Temukan 3 kata istilah bidang lingkungan beserta maknanya.',
+              '3. Tuliskan hasil analisis pada buku tugas (lalu foto) atau unggah dalam dokumen PDF/Word.',
+            ],
+          },
+        ],
+      }),
+    },
+    {
+      filename: 'contoh-bahasa-inggris-descriptive-text.pdf',
+      originalName: 'Latihan_Descriptive_Text_Bahasa_Inggris.pdf',
+      buffer: buildEducationalPdfBuffer({
+        subject: 'Bahasa Inggris',
+        title: 'Practice Worksheet: Descriptive Text',
+        subtitle: 'Tugas Akademikku Demonstration Material - Read the model text and complete the tasks',
+        sections: [
+          {
+            heading: 'A. Model Text: The School Botanical Corner',
+            paragraphs: [
+              'Behind our science laboratory lies a peaceful botanical corner shaded by tall tamarind trees. Stone pathways wind gently past rows of labeled medicinal herbs, orchids, and bright hibiscus bushes.',
+              'Every morning, sunlight filters through the green leaves and illuminates wooden benches where students read notes or sketch leaf structures. The air feels cool and carries the fresh scent of damp soil.',
+            ],
+          },
+          {
+            heading: 'B. Exercises',
+            paragraphs: [
+              '1. Identify the Identification paragraph and the Description paragraph from the text above.',
+              '2. List five sensory adjectives used by the writer to describe the location.',
+              '3. Write a 150-200 word descriptive paragraph about a cultural site or favorite learning space in Indonesia using Simple Present Tense.',
+              '4. You may write neatly in your notebook and upload clear photos, or submit a PDF/Word file.',
+            ],
+          },
+        ],
+      }),
+    },
+    {
+      filename: 'contoh-ipa-sistem-pencernaan.pdf',
+      originalName: 'Lembar_Kerja_Sistem_Pencernaan_Manusia_IPA.pdf',
+      buffer: buildEducationalPdfBuffer({
+        subject: 'IPA / Biologi',
+        title: 'Lembar Kerja Siswa: Sistem Pencernaan Manusia',
+        subtitle: 'Materi Demonstrasi Tugas Akademikku - Identifikasi organ, enzim, dan proses pencernaan',
+        sections: [
+          {
+            heading: 'A. Tujuan Pembelajaran',
+            paragraphs: [
+              'Siswa mampu membedakan pencernaan mekanik dan kimiawi serta menjelaskan fungsi enzim pada rongga mulut, lambung, dan usus halus.',
+            ],
+          },
+          {
+            heading: 'B. Pertanyaan Lembar Kerja',
+            paragraphs: [
+              '1. Jelaskan perbedaan pencernaan mekanik dan kimiawi yang terjadi di dalam rongga mulut beserta peran enzim amilase (ptialin).',
+              '2. Sebutkan tiga zat utama dalam getah lambung (HCl, pepsin, renin) beserta fungsi masing-masing.',
+              '3. Mengapa dinding usus halus memiliki lipatan dan vili (jonjot usus)? Jelaskan kaitannya dengan penyerapan sari makanan.',
+              '4. Buat tabel ringkas organ pencernaan mulai dari mulut hingga usus besar di buku tulis Anda, lalu foto hasil pekerjaan untuk dikumpulkan.',
+            ],
+          },
+        ],
+      }),
+    },
+    {
+      filename: 'contoh-ppkn-demokrasi.pdf',
+      originalName: 'Tugas_Tentang_Demokrasi_PPKn.pdf',
+      buffer: buildEducationalPdfBuffer({
+        subject: 'PPKn',
+        title: 'Tugas Analisis: Prinsip Demokrasi Pancasila',
+        subtitle: 'Materi Demonstrasi Tugas Akademikku - Studi kasus musyawarah dan partisipasi pelajar',
+        sections: [
+          {
+            heading: 'A. Pengantar Materi',
+            paragraphs: [
+              'Demokrasi Pancasila menekankan pengambilan keputusan melalui musyawarah untuk mufakat, penghormatan terhadap hak asasi manusia, kebebasan berpendapat yang bertanggung jawab, serta persatuan dalam keberagaman.',
+            ],
+          },
+          {
+            heading: 'B. Pertanyaan Analisis',
+            paragraphs: [
+              '1. Jelaskan 4 ciri utama pelaksanaan demokrasi di lingkungan sekolah.',
+              '2. Bagaimana cara menyelesaikan perbedaan pendapat saat rapat pemilihan ketua OSIS atau kerja kelompok kelas secara demokratis?',
+              '3. Berikan 2 contoh sikap menghargai hasil keputusan bersama meskipun usulan pribadi tidak terpilih.',
+              '4. Kerjakan di buku catatan atau dokumen Word/PDF, lalu kumpulkan melalui Tugas Akademikku.',
+            ],
+          },
+        ],
+      }),
+    },
+    {
+      filename: 'contoh-fisika-praktikum-elastisitas.pdf',
+      originalName: 'Lembar_Praktikum_Fisika_Elastisitas_Energi.pdf',
+      buffer: buildEducationalPdfBuffer({
+        subject: 'Fisika',
+        title: 'Lembar Kerja Fisika: Elastisitas & Energi Mekanik',
+        subtitle: 'Materi Demonstrasi Tugas Akademikku - Gunakan satuan SI dalam seluruh perhitungan',
+        sections: [
+          {
+            heading: 'A. Rumus Acuan',
+            paragraphs: [
+              'Hukum Hooke: F = k * Delta x. Energi Potensial Pegas: Ep = 1/2 * k * (Delta x)^2.',
+              'Energi Mekanik: Em = Ek + Ep = 1/2 * m * v^2 + m * g * h (dengan g = 10 m/s^2).',
+            ],
+          },
+          {
+            heading: 'B. Soal Latihan & Analisis',
+            paragraphs: [
+              '1. Sebuah pegas bertambah panjang 4 cm ketika ditarik gaya 12 N. Hitung konstanta pegas k dalam N/m.',
+              '2. Sebuah bola bermassa 0,5 kg jatuh bebas dari ketinggian 8 m. Hitung energi kinetik bola saat berada pada ketinggian 3 m di atas tanah.',
+              '3. Tuliskan langkah diketahui, ditanya, dan jawab di buku tulis lalu unggah foto hasil pekerjaan atau dokumen PDF.',
+            ],
+          },
+        ],
+      }),
+    },
+  ];
+
+  for (const pdf of samplePdfs) {
+    await db
+      .insert(uploadedFiles)
+      .values({
+        filename: pdf.filename,
+        originalName: pdf.originalName,
+        mimeType: 'application/pdf',
+        sizeBytes: pdf.buffer.length,
+        dataBase64: pdf.buffer.toString('base64'),
+        uploadedBy: ctx.ameliaId,
+      })
+      .onConflictDoNothing();
+  }
+
+  // 2. Attach sample PDFs to any existing seeded assignments missing an attachment
+  const allSubjects = await db
+    .select()
+    .from(subjects)
+    .where(eq(subjects.schoolId, ctx.schoolId));
+
+  const findSubjectByName = (names: string[]) =>
+    allSubjects.find((s) =>
+      names.some((n) => s.name.toLowerCase().includes(n.toLowerCase()))
+    );
+
+  const subjMat = findSubjectByName(['Matematika']);
+  const subjIndo = findSubjectByName(['Bahasa Indonesia']);
+  const subjBio = findSubjectByName(['Biologi', 'IPA']);
+  const subjIng = findSubjectByName(['Bahasa Inggris']) ?? { id: ctx.subjInggrisId };
+  const subjFis = findSubjectByName(['Fisika']) ?? { id: ctx.subjFisikaId };
+
+  const attachIfMissing = async (subjId: number | undefined, fileUrl: string, fileName: string) => {
+    if (!subjId) return;
+    await db
+      .update(assignments)
+      .set({ attachmentUrl: fileUrl, attachmentName: fileName })
+      .where(and(eq(assignments.subjectId, subjId), isNull(assignments.attachmentUrl)));
+  };
+
+  await attachIfMissing(
+    subjMat?.id,
+    '/api/files/contoh-matematika-persamaan-linear.pdf',
+    'Soal_Latihan_Persamaan_Linear_Matematika.pdf'
+  );
+  await attachIfMissing(
+    subjIndo?.id,
+    '/api/files/contoh-bahasa-indonesia-teks-eksposisi.pdf',
+    'Tugas_Analisis_Teks_Eksposisi_Bahasa_Indonesia.pdf'
+  );
+  await attachIfMissing(
+    subjIng.id,
+    '/api/files/contoh-bahasa-inggris-descriptive-text.pdf',
+    'Latihan_Descriptive_Text_Bahasa_Inggris.pdf'
+  );
+  await attachIfMissing(
+    subjBio?.id,
+    '/api/files/contoh-ipa-sistem-pencernaan.pdf',
+    'Lembar_Kerja_Sistem_Pencernaan_Manusia_IPA.pdf'
+  );
+  await attachIfMissing(
+    subjFis.id,
+    '/api/files/contoh-fisika-praktikum-elastisitas.pdf',
+    'Lembar_Praktikum_Fisika_Elastisitas_Energi.pdf'
+  );
+
+  // Ensure PPKn subject exists for demo school (not assigned to Amelia's teacherSubjects)
+  let subjPpkn = findSubjectByName(['PPKn', 'Pancasila']);
+  if (!subjPpkn) {
+    const [created] = await db
+      .insert(subjects)
+      .values({
+        schoolId: ctx.schoolId,
+        name: 'PPKn',
+        code: 'PPKN',
+        colorToken: 'indigo',
+      })
+      .returning();
+    subjPpkn = created;
+  }
+
+  // Find Siti & Budi demo teachers for cross-subject sample materials (does not affect Amelia's scope)
+  const sitiRows = await db.select().from(users).where(eq(users.username, 'siti_guru')).limit(1);
+  const budiRows = await db.select().from(users).where(eq(users.username, 'budi_guru')).limit(1);
+  const sitiId = sitiRows[0]?.id;
+  const budiId = budiRows[0]?.id;
+
+  const ensureSampleAssignment = async (params: {
+    teacherId: number;
+    subjectId: number;
+    title: string;
+    description: string;
+    instructions: string;
+    givenDate: string;
+    dueDate: string;
+    dueTime: string;
+    attachmentUrl: string;
+    attachmentName: string;
+    allowedFormats: string[];
+    extraNotes: string;
+    classIds: number[];
+  }) => {
+    const existing = await db
+      .select({ id: assignments.id })
+      .from(assignments)
+      .where(and(eq(assignments.teacherId, params.teacherId), eq(assignments.title, params.title)))
+      .limit(1);
+    if (existing.length > 0) return;
+
+    const [created] = await db
+      .insert(assignments)
+      .values({
+        teacherId: params.teacherId,
+        subjectId: params.subjectId,
+        title: params.title,
+        description: params.description,
+        instructions: params.instructions,
+        givenDate: params.givenDate,
+        dueDate: params.dueDate,
+        dueTime: params.dueTime,
+        attachmentUrl: params.attachmentUrl,
+        attachmentName: params.attachmentName,
+        allowedFormats: params.allowedFormats,
+        extraNotes: params.extraNotes,
+        allowResubmission: true,
+        gradingEnabled: true,
+        status: 'published',
+      })
+      .returning();
+
+    await db.insert(assignmentRecipients).values(
+      params.classIds.map((cId) => ({
+        assignmentId: created.id,
+        classId: cId,
+      }))
+    );
+  };
+
+  // Sample assignments for Matematika, IPA, PPKn, & B. Indonesia for XI IPA 1 & XI IPA 2
+  if (sitiId && subjMat) {
+    await ensureSampleAssignment({
+      teacherId: sitiId,
+      subjectId: subjMat.id,
+      title: 'Latihan Persamaan Linear Dua & Tiga Variabel',
+      description: 'Kerjakan soal latihan sistem persamaan linear pada lembar lampiran di buku tulis atau dokumen.',
+      instructions:
+        '1. Buka dan baca file Soal_Latihan_Persamaan_Linear_Matematika.pdf.\n2. Kerjakan soal nomor 1 sampai 4 secara runtut di buku tulis.\n3. Foto hasil pengerjaan buku tulis atau unggah file PDF jawaban Anda.',
+      givenDate: '2026-12-17',
+      dueDate: '2026-12-23',
+      dueTime: '21:00',
+      attachmentUrl: '/api/files/contoh-matematika-persamaan-linear.pdf',
+      attachmentName: 'Soal_Latihan_Persamaan_Linear_Matematika.pdf',
+      allowedFormats: ['image', 'pdf', 'docx'],
+      extraNotes: 'Foto tulisan buku catatan diperbolehkan selama terang dan terbaca.',
+      classIds: [ctx.kelasXI1Id, ctx.kelasXI2Id],
+    });
+  }
+
+  if (budiId && subjBio) {
+    await ensureSampleAssignment({
+      teacherId: budiId,
+      subjectId: subjBio.id,
+      title: 'Lembar Kerja IPA: Sistem Pencernaan Manusia',
+      description: 'Lengkapi tabel organ dan enzim pencernaan serta jawab pertanyaan analisis.',
+      instructions:
+        '1. Buka Lembar_Kerja_Sistem_Pencernaan_Manusia_IPA.pdf.\n2. Jawab 4 pertanyaan lembar kerja di buku tugas atau dokumen.\n3. Unggah foto buku tulis atau file PDF/Word melalui tombol kumpulkan.',
+      givenDate: '2026-12-17',
+      dueDate: '2026-12-24',
+      dueTime: '23:59',
+      attachmentUrl: '/api/files/contoh-ipa-sistem-pencernaan.pdf',
+      attachmentName: 'Lembar_Kerja_Sistem_Pencernaan_Manusia_IPA.pdf',
+      allowedFormats: ['image', 'pdf', 'docx', 'text'],
+      extraNotes: 'Jika halaman buku lebih dari satu, Anda bisa mengunggah beberapa foto sekaligus.',
+      classIds: [ctx.kelasXI1Id, ctx.kelasXI2Id],
+    });
+  }
+
+  if (budiId && subjPpkn) {
+    await ensureSampleAssignment({
+      teacherId: budiId,
+      subjectId: subjPpkn.id,
+      title: 'Tugas PPKn: Demokrasi Pancasila di Lingkungan Sekolah',
+      description: 'Analisis penerapan musyawarah mufakat dan partisipasi siswa dalam kehidupan sekolah.',
+      instructions:
+        '1. Baca materi pengantar pada file Tugas_Tentang_Demokrasi_PPKn.pdf.\n2. Jawab 3 pertanyaan studi kasus dengan contoh nyata.\n3. Kumpulkan berupa foto catatan, file dokumen, atau jawaban teks.',
+      givenDate: '2026-12-17',
+      dueDate: '2026-12-25',
+      dueTime: '20:00',
+      attachmentUrl: '/api/files/contoh-ppkn-demokrasi.pdf',
+      attachmentName: 'Tugas_Tentang_Demokrasi_PPKn.pdf',
+      allowedFormats: ['image', 'pdf', 'docx', 'text'],
+      extraNotes: 'Gunakan bahasa Indonesia yang baik dan santun.',
+      classIds: [ctx.kelasXI1Id, ctx.kelasXI2Id],
+    });
+  }
+
+  if (budiId && subjIndo) {
+    await ensureSampleAssignment({
+      teacherId: budiId,
+      subjectId: subjIndo.id,
+      title: 'Tugas Analisis Teks Eksposisi: Kebiasaan Hijau Sekolah',
+      description: 'Identifikasi struktur tesis, argumen, dan penegasan ulang pada contoh teks eksposisi.',
+      instructions:
+        '1. Unduh atau buka file Tugas_Analisis_Teks_Eksposisi_Bahasa_Indonesia.pdf.\n2. Tuliskan hasil identifikasi struktur teks dan istilah lingkungan.\n3. Unggah foto pekerjaan atau dokumen PDF/Word.',
+      givenDate: '2026-12-17',
+      dueDate: '2026-12-26',
+      dueTime: '23:59',
+      attachmentUrl: '/api/files/contoh-bahasa-indonesia-teks-eksposisi.pdf',
+      attachmentName: 'Tugas_Analisis_Teks_Eksposisi_Bahasa_Indonesia.pdf',
+      allowedFormats: ['image', 'pdf', 'docx', 'text'],
+      extraNotes: 'Pastikan struktur teks dijelaskan secara berurutan.',
+      classIds: [ctx.kelasXI2Id],
+    });
+  }
+
+  // 3. Add 3 assignments in late December 2026 under Amelia Hasanah (visible on Teacher & Student Calendars, Lists, & Dashboards)
+  await ensureSampleAssignment({
+    teacherId: ctx.ameliaId,
+    subjectId: ctx.subjInggrisId,
+    title: 'Latihan Descriptive Text: Indonesian Cultural Heritage',
+    description: 'Write a descriptive paragraph about an Indonesian cultural landmark based on the worksheet.',
+    instructions:
+      '1. Open Latihan_Descriptive_Text_Bahasa_Inggris.pdf to review the model text and exercises.\n2. Write your descriptive paragraph in your notebook (take clear photos) or upload a PDF/Word file.',
+    givenDate: '2026-12-17',
+    dueDate: '2026-12-27',
+    dueTime: '23:59',
+    attachmentUrl: '/api/files/contoh-bahasa-inggris-descriptive-text.pdf',
+    attachmentName: 'Latihan_Descriptive_Text_Bahasa_Inggris.pdf',
+    allowedFormats: ['image', 'pdf', 'docx', 'text'],
+    extraNotes: 'Use vivid adjectives and Simple Present Tense.',
+    classIds: [ctx.kelasXI1Id, ctx.kelasXI2Id],
+  });
+
+  await ensureSampleAssignment({
+    teacherId: ctx.ameliaId,
+    subjectId: ctx.subjFisikaId,
+    title: 'Latihan Akhir Tahun: Usaha, Energi & Elastisitas Pegas',
+    description: 'Kerjakan soal evaluasi penerapan Hukum Hooke dan kekekalan energi mekanik.',
+    instructions:
+      '1. Buka lembar soal Lembar_Praktikum_Fisika_Elastisitas_Energi.pdf.\n2. Kerjakan langkah diketahui, ditanya, dan jawab di buku tulis.\n3. Foto seluruh halaman jawaban atau unggah dokumen PDF.',
+    givenDate: '2026-12-17',
+    dueDate: '2026-12-29',
+    dueTime: '21:00',
+    attachmentUrl: '/api/files/contoh-fisika-praktikum-elastisitas.pdf',
+    attachmentName: 'Lembar_Praktikum_Fisika_Elastisitas_Energi.pdf',
+    allowedFormats: ['image', 'pdf', 'gdrive'],
+    extraNotes: 'Pastikan satuan SI ditulis lengkap pada hasil akhir.',
+    classIds: [ctx.kelasXI1Id, ctx.kelasXI2Id],
+  });
+
+  await ensureSampleAssignment({
+    teacherId: ctx.ameliaId,
+    subjectId: ctx.subjInggrisId,
+    title: 'Project Akhir Desember: Reading Comprehension & Summary',
+    description: 'Rangkum gagasan utama teks deskriptif dan lengkapi daftar kosakata akademik akhir semester.',
+    instructions:
+      '1. Pelajari kembali teks model pada Latihan_Descriptive_Text_Bahasa_Inggris.pdf.\n2. Buat ringkasan beserta 5 kosakata baru dan contoh kalimatnya.\n3. Kumpulkan melalui foto buku catatan, dokumen PDF/Word, atau jawaban teks.',
+    givenDate: '2026-12-18',
+    dueDate: '2026-12-30',
+    dueTime: '23:59',
+    attachmentUrl: '/api/files/contoh-bahasa-inggris-descriptive-text.pdf',
+    attachmentName: 'Latihan_Descriptive_Text_Bahasa_Inggris.pdf',
+    allowedFormats: ['image', 'pdf', 'docx', 'text'],
+    extraNotes: 'Pengumpulan dapat berupa beberapa foto halaman buku tulis.',
+    classIds: [ctx.kelasXI1Id, ctx.kelasXI2Id],
+  });
+
+  await migratePlaceholderSubmissionsToUploadedFiles();
+}
+
+function slugifyToken(text: string): string {
+  return (
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 28) || 'siswa'
+  );
+}
+
+async function migratePlaceholderSubmissionsToUploadedFiles(): Promise<void> {
+  const placeholderPattern = /^https?:\/\/drive\.google\.com\/file\/d\/(demo-|amelia-)/i;
+
+  const subRows = await db
+    .select({
+      id: submissions.id,
+      assignmentId: submissions.assignmentId,
+      studentId: submissions.studentId,
+      fileUrl: submissions.fileUrl,
+      fileName: submissions.fileName,
+      driveLink: submissions.driveLink,
+      textAnswer: submissions.textAnswer,
+      history: submissions.history,
+      submittedAt: submissions.submittedAt,
+      isLate: submissions.isLate,
+      version: submissions.version,
+      studentName: users.fullName,
+      assignmentTitle: assignments.title,
+      subjectName: subjects.name,
+    })
+    .from(submissions)
+    .innerJoin(users, eq(submissions.studentId, users.id))
+    .innerJoin(assignments, eq(submissions.assignmentId, assignments.id))
+    .innerJoin(subjects, eq(assignments.subjectId, subjects.id));
+
+  const targets = subRows.filter(
+    (s) => !s.fileUrl && s.driveLink && placeholderPattern.test(s.driveLink.trim())
+  );
+  if (targets.length === 0) return;
+
+  const studentIds = Array.from(new Set(targets.map((t) => t.studentId)));
+  const memberRows = studentIds.length
+    ? await db
+        .select({
+          studentId: classMembers.studentId,
+          className: classes.name,
+        })
+        .from(classMembers)
+        .innerJoin(classes, eq(classMembers.classId, classes.id))
+        .where(inArray(classMembers.studentId, studentIds))
+    : [];
+  const classNameMap = new Map(memberRows.map((m) => [m.studentId, m.className]));
+
+  for (let idx = 0; idx < targets.length; idx++) {
+    const sub = targets[idx];
+    const className = classNameMap.get(sub.studentId) ?? 'XI IPA';
+    const studentSlug = slugifyToken(sub.studentName);
+    const subjLower = sub.subjectName.toLowerCase();
+
+    const generatedAttachments: {
+      fileUrl: string;
+      fileName: string;
+      mimeType: string;
+      kind: 'photo' | 'document';
+    }[] = [];
+
+    // Vary formats across submissions: multi-photo PNG notebook sheets, PDF, and DOCX
+    if ((subjLower.includes('inggris') || subjLower.includes('indonesia')) && idx % 3 === 1) {
+      const pdfFilename = `contoh-jawaban-sub-${sub.id}.pdf`;
+      const pdfOriginal = `Jawaban_${studentSlug}_${slugifyToken(sub.subjectName)}.pdf`;
+      const pdfBuf = buildEducationalPdfBuffer({
+        subject: sub.subjectName,
+        title: `Jawaban Tugas: ${sub.assignmentTitle}`,
+        subtitle: `Siswa: ${sub.studentName} (${className})`,
+        sections: [
+          {
+            heading: 'Ringkasan Pengerjaan Siswa',
+            paragraphs: [
+              sub.textAnswer ||
+                `Seluruh butir soal pada ${sub.assignmentTitle} telah diselesaikan dengan terstruktur.`,
+              'Lampiran ini tersimpan permanen di server Tugas Akademikku sehingga guru dapat langsung membuka dan memberi nilai.',
+            ],
+          },
+          {
+            heading: 'Uraian Jawaban',
+            paragraphs: [
+              '1. Identifikasi gagasan pokok dan argumen pendukung sesuai rubrik penilaian.',
+              '2. Analisis kosakata akademik serta contoh penerapan dalam kalimat efektif.',
+            ],
+          },
+        ],
+      });
+
+      await db
+        .insert(uploadedFiles)
+        .values({
+          filename: pdfFilename,
+          originalName: pdfOriginal,
+          mimeType: 'application/pdf',
+          sizeBytes: pdfBuf.length,
+          dataBase64: pdfBuf.toString('base64'),
+          uploadedBy: sub.studentId,
+        })
+        .onConflictDoNothing();
+
+      generatedAttachments.push({
+        fileUrl: `/api/files/${pdfFilename}`,
+        fileName: pdfOriginal,
+        mimeType: 'application/pdf',
+        kind: 'document',
+      });
+    } else if (subjLower.includes('inggris') && idx % 3 === 2) {
+      const docxFilename = `contoh-jawaban-sub-${sub.id}.docx`;
+      const docxOriginal = `Jawaban_${studentSlug}_${slugifyToken(sub.subjectName)}.docx`;
+      const docxBuf = buildSampleDocxBuffer({
+        title: `Hasil Pengerjaan: ${sub.assignmentTitle}`,
+        studentName: sub.studentName,
+        className,
+        subjectName: sub.subjectName,
+        paragraphs: [
+          sub.textAnswer ||
+            `Jawaban lengkap tugas ${sub.assignmentTitle} yang disusun oleh ${sub.studentName}.`,
+          'Part 1: Identification & Main Idea - Explained clearly using Simple Present Tense.',
+          'Part 2: Supporting Details & Vocabulary Summary - Five academic terms included with sample sentences.',
+        ],
+      });
+
+      await db
+        .insert(uploadedFiles)
+        .values({
+          filename: docxFilename,
+          originalName: docxOriginal,
+          mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          sizeBytes: docxBuf.length,
+          dataBase64: docxBuf.toString('base64'),
+          uploadedBy: sub.studentId,
+        })
+        .onConflictDoNothing();
+
+      generatedAttachments.push({
+        fileUrl: `/api/files/${docxFilename}`,
+        fileName: docxOriginal,
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        kind: 'document',
+      });
+    } else {
+      const pageCount = idx % 2 === 0 ? 2 : 1;
+      for (let page = 1; page <= pageCount; page++) {
+        const pngFilename = `contoh-foto-sub-${sub.id}-hal${page}.png`;
+        const pngOriginal = `Foto_Buku_${studentSlug}_Hal${page}.png`;
+        const pngLines =
+          page === 1
+            ? [
+                `1. DIKETAHUI DATA SOAL DAN LANGKAH AWAL PENYELESAIAN.`,
+                `   PENDEKATAN: ANALISIS RUMUS DAN SUBSTITUSI NILAI.`,
+                subjLower.includes('fisika')
+                  ? `   F = K * DELTA X => K = 12 / 0.04 = 300 N/M`
+                  : subjLower.includes('matematika')
+                    ? `   F'(X) = 6X^2 - 4X + 5, GRADIEN DI X = 1 ADALAH 7`
+                    : `   PARAGRAF UTAMA DISUSUN SESUAI STRUKTUR TEKS.`,
+                sub.textAnswer
+                  ? `CATATAN: ${sub.textAnswer.slice(0, 95)}`
+                  : `STATUS : DIKERJAKAN RAPI DI BUKU TULIS.`,
+              ]
+            : [
+                `LANJUTAN HALAMAN 2 - PEMERIKSAAN HASIL AKHIR`,
+                subjLower.includes('fisika')
+                  ? `2. EP = 0.5 * 300 * (0.04)^2 = 0.24 JOULE`
+                  : subjLower.includes('matematika')
+                    ? `2. TITIK STASIONER DITEMUKAN PADA X = 2 DAN X = -1`
+                    : `2. KESIMPULAN DAN DAFTAR KOSAKATA LENGKAP.`,
+                `3. SEMUA SATUAN DAN LANGKAH TELAH DICEK ULANG.`,
+              ];
+
+        const pngBuf = buildNotebookPhotoPngBuffer({
+          studentName: sub.studentName,
+          className,
+          subjectName: sub.subjectName,
+          assignmentTitle: sub.assignmentTitle,
+          pageLabel: `HAL ${page}/${pageCount}`,
+          lines: pngLines,
+        });
+
+        await db
+          .insert(uploadedFiles)
+          .values({
+            filename: pngFilename,
+            originalName: pngOriginal,
+            mimeType: 'image/png',
+            sizeBytes: pngBuf.length,
+            dataBase64: pngBuf.toString('base64'),
+            uploadedBy: sub.studentId,
+          })
+          .onConflictDoNothing();
+
+        generatedAttachments.push({
+          fileUrl: `/api/files/${pngFilename}`,
+          fileName: pngOriginal,
+          mimeType: 'image/png',
+          kind: 'photo',
+        });
+      }
+    }
+
+    const existingHistory = Array.isArray(sub.history) ? sub.history : [];
+    const updatedHistory =
+      existingHistory.length > 0
+        ? existingHistory.map((entry, entryIdx) =>
+            entryIdx === existingHistory.length - 1
+              ? {
+                  ...entry,
+                  fileUrl: generatedAttachments[0]?.fileUrl ?? null,
+                  fileName: generatedAttachments[0]?.fileName ?? null,
+                  attachments: generatedAttachments,
+                  driveLink: null,
+                }
+              : {
+                  ...entry,
+                  driveLink:
+                    entry.driveLink && placeholderPattern.test(entry.driveLink)
+                      ? null
+                      : entry.driveLink,
+                }
+          )
+        : [
+            {
+              version: Math.max(1, sub.version || 1),
+              submittedAt: (sub.submittedAt ?? new Date()).toISOString(),
+              fileUrl: generatedAttachments[0]?.fileUrl ?? null,
+              fileName: generatedAttachments[0]?.fileName ?? null,
+              attachments: generatedAttachments,
+              driveLink: null,
+              textAnswer: sub.textAnswer ?? null,
+              isLate: sub.isLate,
+            },
+          ];
+
+    await db
+      .update(submissions)
+      .set({
+        fileUrl: generatedAttachments[0]?.fileUrl ?? null,
+        fileName: generatedAttachments[0]?.fileName ?? null,
+        driveLink: null,
+        history: updatedHistory,
+      })
+      .where(eq(submissions.id, sub.id));
+  }
+}
+
 

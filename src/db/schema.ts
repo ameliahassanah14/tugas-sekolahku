@@ -131,11 +131,19 @@ export const assignmentRecipients = pgTable('assignment_recipients', {
   studentId: integer('student_id').references(() => users.id, { onDelete: 'cascade' }),
 });
 
+export interface SubmissionAttachment {
+  fileUrl: string;
+  fileName: string;
+  mimeType?: string | null;
+  kind?: 'photo' | 'document';
+}
+
 export interface SubmissionHistoryItem {
   version: number;
   submittedAt: string;
   fileUrl?: string | null;
   fileName?: string | null;
+  attachments?: SubmissionAttachment[];
   driveLink?: string | null;
   textAnswer?: string | null;
   isLate?: boolean;

@@ -60,6 +60,8 @@ export const StudentDashboard: React.FC<{
     load();
   }, []);
 
+  const [startingId, setStartingId] = useState<number | null>(null);
+
   const handleScheduleAction = async (
     id: number,
     action: 'start' | 'snooze_1h' | 'reschedule_tomorrow' | 'complete'
@@ -69,6 +71,25 @@ export const StudentDashboard: React.FC<{
       body: JSON.stringify({ action }),
     });
     await load();
+  };
+
+  const handleStartSchedule = async (s: WorkScheduleRecord) => {
+    setStartingId(s.id);
+    try {
+      await apiRequest(`/api/student/schedules/${s.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'start' }),
+      });
+    } catch {
+      // Proceed to open task detail even if schedule patch fails transiently
+    } finally {
+      setStartingId(null);
+    }
+    if (s.assignmentId) {
+      onOpenAssignment(s.assignmentId);
+    } else {
+      onNavigate('tasks');
+    }
   };
 
   if (loading) {
@@ -243,11 +264,12 @@ export const StudentDashboard: React.FC<{
                     <div className="flex flex-wrap gap-1.5">
                       <button
                         type="button"
-                        onClick={() => handleScheduleAction(s.id, 'start')}
-                        className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        disabled={startingId === s.id}
+                        onClick={() => handleStartSchedule(s)}
+                        className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Play className="h-3 w-3" />
-                        <span>Mulai mengerjakan</span>
+                        <span>{startingId === s.id ? 'Membuka...' : 'Mulai mengerjakan'}</span>
                       </button>
                       <button
                         type="button"

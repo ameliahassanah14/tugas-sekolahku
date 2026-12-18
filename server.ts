@@ -48,7 +48,7 @@ async function main() {
     Number(process.env.PORT) ||
     3000;
   app.listen(port, '0.0.0.0', () => {
-    console.log(`Tugas Sekolahku server listening on http://0.0.0.0:${port}`);
+    console.log(`Tugas Akademikku server listening on http://0.0.0.0:${port}`);
   });
 }
 
